@@ -1,3 +1,30 @@
+"""
+peaparser.py
+===============
+    Parser zur automatisierten Erfassung, Strukturierung und Versionierung der technischen Dokumentation einer Process Equipment Assembly (PEA).
+    
+    Datenquellen
+    ------------
+    - AML-Datei (.aml, AutomationML):
+        MTP-Informationen der Anlage: OPC-UA Serveradresse, Instanzen, Services, Prozeduren und HMI-Layouts.
+    - Excel-Dateien:
+        - HC10_Komponenten.xlsx             Elektrische Komponenten (Schutzschalter, Netzteile, Relais, Sicherungen, etc)
+        - HC10_Feldgeräte.xlsx              Feldgeräte (Sensoren, Aktoren, Motoren)
+        - HC10_Busklemmen_Kanäle.xlsx       Busklemmen mit Signalkanälen
+        - HC10_Klemmenplan.xlsx             Klemmenplan und Verdrahtung
+    
+    Versionierung
+    -------------
+    Bei jedem Lauf werden die SHA-256-Prüfsummen der Excel-Dateien mit dem letzten gespeicherten Stand verglichen. 
+    Bei Änderungen wird automatisch eine neue Version nach Semantic Versioning erstellt (Major / Minor / Patch) und 
+    als JSON-Snapshot unter {PEA-Name}_Versionen/pea_v{Version}.json gespeichert. 
+    Metadaten und Versionshistorie werden in metadaten.json bzw. historie.json abgelegt.
+
+    Abhängigkeiten
+    --------------
+        pip install openpyxl defusedxml
+    """
+
 from defusedxml.ElementTree import parse
 from pathlib import Path
 from peamodel import *
@@ -16,7 +43,7 @@ TESTDOC2 = 'HC10_Feldgeräte.xlsx'
 TESTDOC3 = 'HC10_Busklemmen_Kanäle.xlsx'
 TESTDOC4 = 'HC10_Klemmenplan.xlsx'
 NAMESPACE = "{http://www.dke.de/CAEX}"
-UNITS: Dict[int, str] = {
+UNIT_MAP: Dict[int, str] = {
     1000: "Kelvin",
     1001: "Grad Celsius",
     1002: "Grad Fahrenheit",
@@ -131,7 +158,7 @@ UNITS: Dict[int, str] = {
     1111: "Grad Baumé (schwer)",
     1112: "Grad Baumé (leicht)",
     1113: "Grad API",
-    1114: "Specific gravity units",
+    1114: "Specific gravity unit_MAP",
     1115: "Kilogramm pro Meter",
     1116: "Milligramm pro Meter",
     1117: "Tex",
@@ -639,34 +666,10 @@ LINE_WIDTH = shutil.get_terminal_size().columns
 
 
 class PeaParser:
-    """
-    Parser zur automatisierten Erfassung, Strukturierung und Versionierung der technischen Dokumentation einer Process Equipment Assembly (PEA).
-    
-    Datenquellen
-    ------------
-    - AML-Datei (.aml, AutomationML):
-        MTP-Informationen der Anlage: OPC-UA Serveradresse, Instanzen, Services, Prozeduren und HMI-Layouts.
-    - Excel-Dateien:
-        - HC10_Komponenten.xlsx             Elektrische Komponenten (Schutzschalter, Netzteile, Relais, Sicherungen, etc)
-        - HC10_Feldgeräte.xlsx              Feldgeräte (Sensoren, Aktoren, Motoren)
-        - HC10_Busklemmen_Kanäle.xlsx       Busklemmen mit Signalkanälen
-        - HC10_Klemmenplan.xlsx             Klemmenplan und Verdrahtung
-    
-    Versionierung
-    -------------
-    Bei jedem Lauf werden die SHA-256-Prüfsummen der Excel-Dateien mit dem letzten gespeicherten Stand verglichen. 
-    Bei Änderungen wird automatisch eine neue Version nach Semantic Versioning erstellt (Major / Minor / Patch) und 
-    als JSON-Snapshot unter {PEA-Name}_Versionen/pea_v{Version}.json gespeichert. 
-    Metadaten und Versionshistorie werden in metadaten.json bzw. historie.json abgelegt.
-
-    Abhängigkeiten
-    --------------
-        pip install openpyxl defusedxml
-    """
-
+    """Die technische Dokumentation einer PEA erfassen und versionieren"""
     def __init__(self, basepath: str):
         self.basepath = Path(basepath)       # Verzeichnis, in dem sich alle Datenquellen befinden
-        self.Pea = Pea()
+        self.pea = Pea()
         self.workbooks: Dict[str, openpyxl.Workbook] = {}
         self.peaDir: Path = None
 
@@ -693,16 +696,16 @@ class PeaParser:
         self.parseBusTerminals()        # Busklemmen und Kanälen
         self.parseTerminalPlan()        # Klemmen und Verdrahtung
 
-        self.peaDir = self.basepath / f"{self.Pea.name}_Versionen"
+        self.peaDir = self.basepath / f"{self.pea.name}_Versionen"
         self.peaDir.mkdir(exist_ok=True)
         
-        return self.Pea
+        return self.pea
 
     def parseMtp(self):
         # Mtp-Datei parsen
         tree = parse(self.basepath / TESTMTP)
         root = tree.getroot()
-        mtp = self.Pea
+        mtp = self.pea
 
         # MTP parsen
         for child in root: 
@@ -1854,7 +1857,7 @@ class PeaParser:
                 bemerkung=bemerkung
             )
             if komponente:
-                self.Pea.addComponent(komponente)
+                self.pea.addComponent(komponente)
 
     def parseFieldDevices(self):
         """Erweiterte Details für die Feldgeräte parsen"""
@@ -1882,7 +1885,7 @@ class PeaParser:
             stromaufnahme_leistung = self.getCellValue(ws, row, header, 'Stromaufnahme [A] / Leistung [W]')
             feinsicherung = self.getCellValue(ws, row, header, 'Feinsicherung')
 
-            komponente = self.Pea.getComponent(tag)
+            komponente = self.pea.getComponent(tag)
             if komponente and isinstance(komponente, Feldgeraet):
                 komponente.funktion = funktion
                 komponente.hersteller = hersteller or komponente.hersteller
@@ -1917,7 +1920,7 @@ class PeaParser:
                     leistung=self.extractPower(stromaufnahme_leistung),
                     feinsicherung=feinsicherung
                 )
-                self.Pea.addComponent(feldgeraet)
+                self.pea.addComponent(feldgeraet)
 
     def parseBusTerminals(self):
         """Busklemmen und Kanäle der PEA parsen"""
@@ -1976,7 +1979,7 @@ class PeaParser:
                 except (KeyError, ValueError):
                     kanalTyp = str(self.determineChannelType(data['modell']).value)
 
-            busklemme = self.Pea.getComponent(data['tag'])
+            busklemme = self.pea.getComponent(data['tag'])
             if not busklemme:
                 busklemme = Busklemme(
                     tag=data['tag'], 
@@ -1986,7 +1989,7 @@ class PeaParser:
                     kanalTyp=kanalTyp, 
                     kanaele=data['kanaele']
                 )
-                self.Pea.addComponent(busklemme)
+                self.pea.addComponent(busklemme)
             else:
                 busklemme.tag = data['tag'] or busklemme.tag
                 busklemme.typ = KomponentenTyp.BUSKLEMME
@@ -2028,7 +2031,7 @@ class PeaParser:
                 leiterfarbeEingang=leiterfarbeEin,
                 leiterfarbeAusgang=leiterfarbeAus
             )
-            self.Pea.addComponent(klemme)
+            self.pea.addComponent(klemme)
 
 
     ### Hilfsmethoden für den Parser
@@ -2181,7 +2184,7 @@ class PeaParser:
             return KomponentenTyp.KLEMME
         elif tag.startswith("BK"):
             return KomponentenTyp.BUSKLEMME
-        elif self.Pea.name in tag or len(tag) > 6:
+        elif self.pea.name in tag or len(tag) > 6:
             return KomponentenTyp.FELDGERAET
         else:
             return KomponentenTyp.FELDGERAET
@@ -2376,15 +2379,15 @@ class PeaParser:
     def toDict(self) -> Dict[str, Any]:
         """PEA als Dictionary exportieren"""
         peaData = {
-            "name": self.Pea.name,
-            "url": self.Pea.url,
-            "namespace": self.Pea.ns,
-            "instanzen": [i.toDict() for i in self.Pea.insts],
-            "sensorenAktoren": [s.toDict() for s in self.Pea.sensacts],
-            "prozeduren": [p.toDict() for p in self.Pea.procs],
-            "services": [s.toDict() for s in self.Pea.servs],
-            "hmis": [h.toDict() for h in self.Pea.hmis],
-            "komponenten": [k.toDict() for k in self.Pea.komponenten]
+            "name": self.pea.name,
+            "url": self.pea.url,
+            "namespace": self.pea.ns,
+            "instanzen": [i.toDict() for i in self.pea.insts],
+            "sensorenAktoren": [s.toDict() for s in self.pea.sensacts],
+            "prozeduren": [p.toDict() for p in self.pea.procs],
+            "services": [s.toDict() for s in self.pea.servs],
+            "hmis": [h.toDict() for h in self.pea.hmis],
+            "komponenten": [k.toDict() for k in self.pea.comps]
         }
         return {"Daten": peaData}
 
@@ -2435,7 +2438,7 @@ class PeaParser:
             "version": newVersion,
             "aenderungsDatum": date.today().isoformat(),
             "nachricht": message,
-            "anzahlKomponenten": len(self.Pea.komponenten),
+            "anzahlKomponenten": len(self.pea.comps),
             "aenderungen": changes,
             "geaenderteDateien": list(changedFiles.keys())
         }
@@ -2443,7 +2446,7 @@ class PeaParser:
 
         # Metadaten aktualisieren
         self.metadata.update({
-            "name": self.Pea.name,
+            "name": self.pea.name,
             "version": newVersion,
             "aenderungsDatum": date.today().isoformat(),
             "pruefcodes": {f: self.getFileHash(f) for _, f in self.excelFiles.items()},
@@ -2530,7 +2533,7 @@ class PeaParser:
             return [f"Fehler beim Laden der letzten Version: {e}"]
 
         currentTags = set()
-        for comp in self.Pea.komponenten:
+        for comp in self.pea.comps:
             tag = comp.tag
             currentTags.add(tag)
             currentDict = comp.toDict()
@@ -2614,7 +2617,7 @@ class PeaParser:
     
     def getUnit(self, unitNr: int) -> str: 
         """Returns the unit corresponding to the identifier"""
-        return UNITS.get(unitNr, f"Unbekannte Einheit ({unitNr})")
+        return UNIT_MAP.get(unitNr, f"Unbekannte Einheit ({unitNr})")
 
 ### Hauptmethode
 if __name__ == "__main__":

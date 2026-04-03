@@ -559,15 +559,14 @@ class Pea:
     ns: str = "" # Namespace des OPC UA Servers
     nsid: Optional[int] = None # Index der OPC Namespace
     hmis: List[HMI] = field(default_factory=list) # Liste aller HMIs der PEA
-    
-    komponenten: List[Komponente] = field(default_factory=list) # Liste aller Komponenten der PEA
+    comps: List[Komponente] = field(default_factory=list) # Liste aller Komponenten der PEA
 
     def __str__(self):
         """Beschreibung der modularen Anlage (PEA)"""
         descr = f"{self.name}"
-        if len(self.komponenten) > 0:
-            counts = Counter(k.typ for k in self.komponenten)
-            descr += f"\n   Komponenten: {len(self.komponenten)} " + "".join([f"\n       - {typ.value}: {count}" for typ, count in sorted(counts.items(), key=lambda x: str(x[0]))])
+        if len(self.comps) > 0:
+            counts = Counter(k.typ for k in self.comps)
+            descr += f"\n   Komponenten: {len(self.comps)} " + "".join([f"\n       - {typ.value}: {count}" for typ, count in sorted(counts.items(), key=lambda x: str(x[0]))])
         if len(self.insts) > 0:
             descr += f"\n\n   Instanzen: {len(self.insts)}" + "".join([f"\n     - {i.name}" for i in self.insts])
         if len(self.servs) > 0:
@@ -577,7 +576,7 @@ class Pea:
         return descr
 
     def addService(self, serv:Service) -> None:
-        """Ein Service zur PEA hinzufügen"""
+        """Einen Service zur PEA hinzufügen"""
         self.servs.append(serv)
 
     def hasService(self, servId:str) -> bool:
@@ -658,12 +657,12 @@ class Pea:
                 if value is not None and value != []:
                     setattr(existing, key, value)
         else:
-            self.komponenten.append(komponente)
+            self.comps.append(komponente)
 
     def getComponent(self, tag: str) -> Optional[Komponente]:
-        """Suche einer Komponente anhand des TAGs"""
-        return next((komponente for komponente in self.komponenten if komponente.tag == tag), None)
+        """Eine Komponente anhand des TAGs suchen"""
+        return next((komponente for komponente in self.comps if komponente.tag == tag), None)
 
     def getComponentsByType(self, typ: KomponentenTyp) -> List[Komponente]:
         """Filtern der Komponenten nach Typ"""
-        return list(filter(lambda k: k.typ == typ, self.komponenten))
+        return list(filter(lambda k: k.typ == typ, self.comps))
