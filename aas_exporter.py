@@ -121,8 +121,6 @@ class AasExporter:
                 file_store=file_store
             )
 
-        print(f"AASX exportiert: {filepath}")
-
     ### Submodell 1: Identifikation
     def submodelIdentification(self) -> aas.Submodel:
         """Basisinformationen der PEA"""
@@ -367,14 +365,3 @@ class AasExporter:
             sm.submodel_element.add(busCol)
 
         return sm
-
-
-### Hauptmethode
-if __name__ == "__main__":
-    from peaparser import PeaParser, TESTPATH
-
-    parser = PeaParser(TESTPATH)
-    pea = parser.parse()
-
-    exporter = AasExporter(pea)
-    exporter.export(f"{TESTPATH}/{pea.name}.aasx")
