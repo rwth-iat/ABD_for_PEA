@@ -9,7 +9,7 @@ peaparser.py
         MTP-Informationen der Anlage: OPC-UA Serveradresse, Instanzen, Services, Prozeduren und HMI-Layouts.
     - Excel-Dateien:
         - HC10_Komponenten.xlsx             Elektrische Komponenten (Schutzschalter, Netzteile, Relais, Sicherungen, etc)
-        - HC10_Feldgeräte.xlsx              Feldgeräte (Sensoren, Aktoren, Motoren)
+        - HC10_Feldgeräte.xlsx              Feldgeräte (Sensoren, Aktuatoren, Motoren)
         - HC10_Busklemmen_Kanäle.xlsx       Busklemmen mit Signalkanälen
         - HC10_Klemmenplan.xlsx             Klemmenplan und Verdrahtung
     
@@ -26,6 +26,7 @@ peaparser.py
     """
 
 from defusedxml.ElementTree import parse
+from aas_exporter import AasExporter
 from pathlib import Path
 from peamodel import *
 import openpyxl
@@ -668,7 +669,7 @@ LINE_WIDTH = shutil.get_terminal_size().columns
 class PeaParser:
     """Die technische Dokumentation einer PEA erfassen und versionieren"""
     def __init__(self, basepath: str):
-        self.basepath = Path(basepath)       # Verzeichnis, in dem sich alle Datenquellen befinden
+        self.basepath = Path(basepath)       # Verzeichnis, in dem alle PEA-Datenquellen und -Versionen enthalten sind 
         self.pea = Pea()
         self.workbooks: Dict[str, openpyxl.Workbook] = {}
         self.peaDir: Path = None
@@ -2313,69 +2314,6 @@ class PeaParser:
             return parts[1].strip() if len(parts) > 1 else None 
         return str(text).strip() if "W" in str(text) else None
 
-    # def getSpecificAttributes(self, komponente: Komponente) -> dict:
-    #     """Spezifische Attribute je nach Komponententyp holen"""
-    #     attributes = {}
-        
-    #     if isinstance(komponente, Feldgeraet):
-    #         attributes['geraeteTyp'] = komponente.geraeteTyp
-    #         attributes['modell'] = komponente.modell
-    #         attributes['funktion'] = komponente.funktion
-    #         attributes['signalart'] = komponente.signalart
-    #         attributes['messbereich'] = komponente.messbereich
-    #         attributes['prozessdruck'] = komponente.prozessdruck
-    #         attributes['prozessanschluss'] = komponente.prozessanschluss
-    #         attributes['stromaufnahme'] = komponente.stromaufnahme
-    #         attributes['leistung'] = komponente.leistung
-    #         attributes['feinsicherung'] = komponente.feinsicherung
-    #         attributes['sicherung'] = komponente.sicherung
-    #         attributes['relais'] = komponente.relais
-    #     elif isinstance(komponente, Hauptschalter):
-    #         attributes['modell'] = komponente.modell
-    #         attributes['polzahl'] = komponente.polzahl
-    #         attributes['schutzart'] = komponente.schutzart
-    #     elif isinstance(komponente, Schutzschalter):
-    #         attributes['schalterTyp'] = komponente.schalterTyp
-    #         attributes['polzahl'] = komponente.polzahl
-    #         attributes['modell'] = komponente.modell
-    #     elif isinstance(komponente, Netzteil):
-    #         attributes['nennspannungAusgang'] = str(komponente.nennspannungAusgang) if komponente.nennspannungAusgang else None
-    #     elif isinstance(komponente, Relais):
-    #         attributes['funktion'] = komponente.funktion
-    #         attributes['sicherung'] = komponente.sicherung
-    #         attributes['ziel'] = komponente.ziel
-    #     elif isinstance(komponente, Sicherung):
-    #         attributes['relais'] = komponente.relais
-    #         attributes['ziel'] = komponente.ziel
-    #     elif isinstance(komponente, Busklemme):
-    #         attributes['modell'] = komponente.modell
-    #         attributes['steckplatz'] = komponente.steckplatz
-    #         attributes['kanalTyp'] = komponente.kanalTyp.value if komponente.kanalTyp else None
-    #         attributes['anzahlKanaele'] = len(komponente.kanaele)
-    #         attributes['kanaele'] = [
-    #             {
-    #                 'bezeichnung': k.bezeichnung,
-    #                 'ziel': k.ziel,
-    #                 'protokoll': k.protokoll,
-    #                 'leiterfarbe': k.leiterfarbe,
-    #                 'klemme': k.klemme,
-    #                 'funktion': k.funktion
-    #             }
-    #             for k in komponente.kanaele
-    #         ]  
-    #     elif isinstance(komponente, Buskoppler):
-    #         attributes['modell'] = komponente.modell
-    #         attributes['nennspannungAusgang'] = str(komponente.nennspannungAusgang) if komponente.nennspannungAusgang else None
-    #         attributes['einschaltstrom'] = komponente.einschaltstrom
-    #         attributes['ueberlaststrom'] = komponente.ueberlaststrom
-    #     elif isinstance(komponente, Klemme):
-    #         attributes['eingang'] = komponente.eingang
-    #         attributes['leiterfarbeEingang'] = komponente.leiterfarbeEingang
-    #         attributes['ausgang'] = komponente.ausgang
-    #         attributes['leiterfarbeAusgang'] = komponente.leiterfarbeAusgang
-        
-    #     return attributes
-
     def toDict(self) -> Dict[str, Any]:
         """PEA als Dictionary exportieren"""
         peaData = {
@@ -2383,7 +2321,7 @@ class PeaParser:
             "url": self.pea.url,
             "namespace": self.pea.ns,
             "instanzen": [i.toDict() for i in self.pea.insts],
-            "sensorenAktoren": [s.toDict() for s in self.pea.sensacts],
+            "sensorenAktuatoren": [s.toDict() for s in self.pea.sensacts],
             "prozeduren": [p.toDict() for p in self.pea.procs],
             "services": [s.toDict() for s in self.pea.servs],
             "hmis": [h.toDict() for h in self.pea.hmis],
@@ -2577,10 +2515,17 @@ class PeaParser:
         return changes
 
     def exportData(self, destinationDir: Path, version: str):
-        """Extrahierte Daten in JSON Format exportieren"""
+        """Extrahierte Daten in JSON- und AASX-Format exportieren"""
+        # JSON-Snapshot für Versionierung und Änderungs-Tracking
         jsonPath = destinationDir / f"pea_v{version}.json"
         with open(jsonPath, 'w', encoding='utf-8') as file:
             json.dump(self.toDict(), file, indent=2, ensure_ascii=False, default=str)
+        print(f"JSON exportiert: {jsonPath}")
+
+        # AASX für den AAS Manager
+        aasxPath = destinationDir / f"pea_v{version}.aasx"
+        AasExporter(self.pea).export(aasxPath)
+        print(f"AASX exportiert: {aasxPath}")
 
     def printVersionHistory(self):
         """Zusammenfassung der Versionshistorie ausgeben"""
@@ -2616,8 +2561,9 @@ class PeaParser:
         print(f"{'='*LINE_WIDTH}\n")
     
     def getUnit(self, unitNr: int) -> str: 
-        """Returns the unit corresponding to the identifier"""
+        """Einheit zurückgeben, die der Kennung entspricht"""
         return UNIT_MAP.get(unitNr, f"Unbekannte Einheit ({unitNr})")
+
 
 ### Hauptmethode
 if __name__ == "__main__":
