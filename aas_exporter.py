@@ -37,61 +37,92 @@ import re
 
 
 ### Hilfsfunktionen
-def property(id_short: str, value: Optional[object], value_type=aas.datatypes.String) -> Optional[aas.Property]:
+def semanticId(iri: str) -> aas.ExternalReference:
+    """Externe semantische Referenz (IRI) erstellen"""
+    return aas.ExternalReference((aas.Key(type_=aas.KeyTypes.GLOBAL_REFERENCE, value=iri),))
+
+def property(idShort: str, value: Optional[object], valueType=aas.datatypes.String, semanticIRI: str = None) -> Optional[aas.Property]:
     """Eine AAS-Property erstellen, None zurückgeben wenn der Wert leer ist"""
-    if value is None or str(value).strip() in (None, "", "None", "-"):
+    if value is None or str(value).strip() in (None, "", "-"):
         return None
     
-    if value_type == aas.datatypes.Int:
+    if valueType == aas.datatypes.Int:
         val = int(value)
-    elif value_type == aas.datatypes.Float:
+    elif valueType == aas.datatypes.Float:
         val = float(value)
-    elif value_type == aas.datatypes.Boolean:
+    elif valueType == aas.datatypes.Boolean:
         val = bool(value)
+    elif valueType == aas.datatypes.Date:
+        val = value
+    elif valueType == aas.datatypes.AnyURI:
+        val = str(value)
     else:
         val = str(value)
 
-    return aas.Property(
-        id_short=cleanStr(id_short),
-        value_type=value_type,
-        value=val
-    )
+    prop = aas.Property(id_short=cleanStr(idShort), value_type=valueType, value=val)
+    if semanticIRI:
+        prop.semantic_id = semanticId(semanticIRI)
+    return prop
+
+def mlProperty(idShort: str, value: Optional[str], semanticIRI: str = None) -> Optional[aas.MultiLanguageProperty]:
+    """Eine mehrsprachige Property (MultiLanguageProperty) erstellen"""
+    if not value or str(value).strip() in (None, "", "-"):
+        return None
+    
+    mlp = aas.MultiLanguageProperty(
+        id_short=cleanStr(idShort), 
+        value=aas.MultiLanguageTextType({"de": str(value)})
+        )
+    if semanticIRI:
+        mlp.semantic_id = semanticId(semanticIRI)
+    return mlp
+
+def smc(idShort: str, semanticIRI: str = None) -> aas.SubmodelElementCollection:
+    """Eine leere SubmodelElementCollection erstellen"""
+    col = aas.SubmodelElementCollection(id_short=cleanStr(idShort))
+    if semanticIRI:
+        col.semantic_id = semanticId(semanticIRI)
+    return col
 
 def cleanStr(text: str) -> str:
-    """Einen String für die Verwendung als AAS id_short bereinigen.
-    AAS id_short darf nur Buchstaben, Ziffern und Unterstriche enthalten und muss mit einem Buchstaben beginnen"""
+    """Einen String für die Verwendung als AAS idShort bereinigen.
+    AAS idShort darf nur Buchstaben, Ziffern und Unterstriche enthalten und muss mit einem Buchstaben beginnen"""
     cleaned = re.sub(r'[^a-zA-Z0-9_]', '_', str(text))
     if cleaned and cleaned[0].isdigit():
         cleaned = "ID_" + cleaned
     return cleaned or "Unbekannt"
 
-def collection(id_short: str, *elements) -> aas.SubmodelElementCollection:
-    """Eine SubmodelElementCollection mit den angegebenen Elementen erstellen"""
-    col = aas.SubmodelElementCollection(id_short=cleanStr(id_short))
+def addToCollection(col, elements):
+    """Alle nicht-None Elemente zu einer Collection hinzufügen"""
     for elem in elements:
         if elem is not None:
-            col.value.add(elem)
-    return col
+            col.add(elem)
+
+def addToSubmodel(sm: aas.Submodel, elements):
+    """Alle nicht-None Elemente direkt zu einem Submodell hinzufügen"""
+    for elem in elements:
+        if elem is not None:
+            sm.submodel_element.add(elem)
 
 
 class AasExporter:
-    """Ein Pea-Objekt in eine AAS konvertieren und sie als AASX exportieren"""
+    """Ein Pea-Objekt in eine IDTA-konforme AAS konvertieren und sie als AASX exportieren"""
     def __init__(self, pea: Pea):
         self.pea = pea
         self.store = aas.DictObjectStore()
-        self.baseIRI = f"urn:pea:{cleanStr(pea.name).lower()}"
+        self.baseIRI = f"urn:pea:{cleanStr(pea.name).lower()}"  # 
 
     def export(self, filepath: str | Path) -> None:
         """Die AAS erzeugen und sie als AASX-Datei speichern"""
         filepath = Path(filepath)
 
-        # Submodelle erzeugen
-        sm_identifikation = self.submodelIdentification()
-        sm_komponenten = self.submodelComponents()
-        sm_mtp = self.submodelMtp()
-        sm_klemmen = self.submodelTerminalPlan()
+        ### Submodelle erzeugen
+        Nameplate = self.submodelNameplate()
+        TechnicalData = self.submodelTechnicalData()
+        ProcessEquipmentAssembly = self.submodelPea()
+        TerminalPlan = self.submodelTerminalPlan()
 
-        # AAS erzeugen
+        ### AAS erzeugen
         shell = aas.AssetAdministrationShell(
             id_=f"{self.baseIRI}:aas",
             asset_information=aas.AssetInformation(
@@ -99,19 +130,19 @@ class AasExporter:
                 asset_kind=aas.AssetKind.INSTANCE
             ),
             submodel={
-                aas.ModelReference.from_referable(sm_identifikation),
-                aas.ModelReference.from_referable(sm_komponenten),
-                aas.ModelReference.from_referable(sm_mtp),
-                aas.ModelReference.from_referable(sm_klemmen),
+                aas.ModelReference.from_referable(Nameplate),
+                aas.ModelReference.from_referable(TechnicalData),
+                aas.ModelReference.from_referable(ProcessEquipmentAssembly),
+                aas.ModelReference.from_referable(TerminalPlan),
             }
         )
 
-        # Alle Objekte im Store ablegen
-        for obj in [shell, sm_identifikation, sm_komponenten, sm_mtp, sm_klemmen]:
+        ### Alle Objekte im Store ablegen
+        for obj in [shell, Nameplate, TechnicalData, ProcessEquipmentAssembly, TerminalPlan]:
             self.store.add(obj)
 
-        # Als AASX exportieren
-        object_ids = {shell.id, sm_identifikation.id, sm_komponenten.id, sm_mtp.id, sm_klemmen.id}
+        ### Als AASX exportieren
+        object_ids = {shell.id, Nameplate.id, TechnicalData.id, ProcessEquipmentAssembly.id, TerminalPlan.id}
         file_store = aasx.DictSupplementaryFileContainer()
         with aasx.AASXWriter(str(filepath)) as writer:
             writer.write_aas_objects(
@@ -121,49 +152,109 @@ class AasExporter:
                 file_store=file_store
             )
 
-    ### Submodell 1: Identifikation
-    def submodelIdentification(self) -> aas.Submodel:
-        """Basisinformationen der PEA"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:identifikation")
-        sm.id_short = "Identifikation"
+    # ──────────────────────────────────────────────────────────────────────────
+    # Submodell 1: Digital Nameplate — IDTA 02006-3-0-1
+    # idShort: Nameplate
+    # semanticId: https://admin-shell.io/idta/nameplate/3/0/Nameplate
+    #
+    # Pflichtfelder:
+    #   URIOfTheProduct                     AnyURI
+    #   ManufacturerName                    MLP
+    #   ManufacturerProductDesignation      MLP
+    #   AddressInformation                  SMC
+    #   OrderCodeOfManufacturer             String
+    # ──────────────────────────────────────────────────────────────────────────
+    def submodelNameplate(self) -> aas.Submodel:
+        """Typenschild der PEA nach IDTA 02006-3-0-1  Digital Nameplate"""
+        sm = aas.Submodel(id_=f"{self.baseIRI}:nameplate")
+        sm.id_short = "Nameplate"
+        sm.semantic_id = semanticId("https://admin-shell.io/idta/nameplate/3/0/Nameplate")
 
-        for elem in [property("Name", self.pea.name), property("OpcUaUrl", self.pea.url), property("Namespace", self.pea.ns)]:
-            if elem is not None:
-                sm.submodel_element.add(elem)
+        addToSubmodel(sm, [
+            property("URIOfTheProduct", f"{self.baseIRI}:asset", valueType=aas.datatypes.AnyURI, semanticIRI="0112/2///61987#ABN590#002"),
+            mlProperty("ManufacturerName", "RWTH Aachen University - IAT", "0112/2///61987#ABA565#009"),
+            mlProperty("ManufacturerProductDesignation", self.pea.name, "0112/2///61987#ABA567#009"),
+            property("OrderCodeOfManufacturer", self.pea.name, semanticIRI="0112/2///61987#ABA950#008"),
+            property("HardwareVersion", "1.0", semanticIRI="0112/2///61987#ABA926#008"),
+            property("SoftwareVersion", self.pea.ns or "1.0", semanticIRI="0112/2///61987#ABA601#008"),
+        ])
 
+        addrInfo = smc("AddressInformation", "https://admin-shell.io/zvei/nameplate/1/0/ContactInformations/AddressInformation")
+        addToCollection(addrInfo.value, [
+            mlProperty("Street", "Turmstraße 46", "0173-1#02-AAO128#002"),
+            mlProperty("Zipcode", "52064", "0173-1#02-AAO129#002"),
+            mlProperty("CityTown", "Aachen", "0173-1#02-AAO132#002"),
+            mlProperty("NationalCode","DE", "0173-1#02-AAO134#002"),
+        ])
+        sm.submodel_element.add(addrInfo)
         return sm
 
-    ### Submodell 2: Komponenten
-    def submodelComponents(self) -> aas.Submodel:
-        """Alle elektrischen Komponenten der PEA"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:komponenten")
-        sm.id_short = "Komponenten"
+    # ──────────────────────────────────────────────────────────────────────────
+    # Submodell 2: Technical Data — IDTA 02003-1-2
+    # idShort: TechnicalData
+    # semanticId: https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2
+    #
+    # Struktur:
+    #   GeneralInformation      (Pflicht, SMC)
+    #   TechnicalProperties     (Pflicht, SMC)
+    #   FurtherInformation      (Optional,  SMC)
+    # ──────────────────────────────────────────────────────────────────────────
+    def submodelTechnicalData(self) -> aas.Submodel:
+        """Technische Daten aller Komponenten der PEA nach IDTA 02003-1-2"""
+        sm = aas.Submodel(id_=f"{self.baseIRI}:technicaldata")
+        sm.id_short = "TechnicalData"
+        sm.semantic_id = semanticId("https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2")
 
+        ### GeneralInformation
+        generalInfo = smc("GeneralInformation", "https://admin-shell.io/ZVEI/TechnicalData/GeneralInformation/1/1")
+        addToCollection(generalInfo.value, [
+            property("ManufacturerName", "RWTH Aachen University - IAT", semanticIRI="0173-1#02-AAO677#002"),
+            mlProperty("ManufacturerProductDesignation", self.pea.name, "0173-1#02-AAW338#001"),
+            property("ManufacturerArticleNumber", self.pea.name, semanticIRI="0173-1#02-AAO676#003"),
+            property("ManufacturerOrderCode", self.pea.name, semanticIRI="0173-1#02-AAO227#002"),
+        ])
+        sm.submodel_element.add(generalInfo)
+
+        ### TechnicalProperties - Eine MainSection pro Komponententyp
+        technicalProps = smc("TechnicalProperties", "https://admin-shell.io/ZVEI/TechnicalData/TechnicalProperties/1/1")
+
+        typen = {}
         for k in self.pea.comps:
-            col = self.componentToCollection(k)
-            if col is not None:
-                sm.submodel_element.add(col)
+            typen.setdefault(k.typ.value, []).append(k)
+ 
+        for i, (typName, comps) in enumerate(sorted(typen.items())):
+            mainSection = smc(f"MainSection{i+1:02d}", "https://admin-shell.io/ZVEI/TechnicalData/MainSection/1/1")
+            mainSection.display_name = aas.MultiLanguageNameType({"de": typName})
+            for k in comps:
+                mainSection.value.add(self.componentToCollection(k))
+            technicalProps.value.add(mainSection)
+        sm.submodel_element.add(technicalProps)
+
+        ### FurtherInformation (Optional)
+        furtherInfo = smc("FurtherInformation", "https://admin-shell.io/ZVEI/TechnicalData/FurtherInformation/1/1")
+        addToCollection(furtherInfo.value, [
+            mlProperty("TextStatement01", f"As-Built-Dokumentation der PEA {self.pea.name}", "https://admin-shell.io/ZVEI/TechnicalData/TextStatement/1/1"),
+            property("ValidDate", date.today().isoformat(), semanticIRI="https://admin-shell.io/ZVEI/TechnicalData/ValidDate/1/1"),
+        ])
+        sm.submodel_element.add(furtherInfo)
 
         return sm
 
     def componentToCollection(self, k: Komponente) -> aas.SubmodelElementCollection:
         """Eine Komponente in eine SubmodelElementCollection umwandeln"""
-        col = aas.SubmodelElementCollection(id_short=cleanStr(k.tag))
+        col = smc(k.tag)
 
-        # Gemeinsame Basisattribute
-        for elem in [
-            property("TAG",            k.tag),
-            property("Typ",            k.typ.value),
-            property("Hersteller",     k.hersteller),
-            property("Artikelnummer",  k.artikelNummer),
-            property("Eingangsspannung",   k.nennspannungEingang)
-        ]:
-            if elem is not None:
-                col.value.add(elem)
-
-        # Typspezifische Attribute
+        addToCollection(col.value, [
+            property("TAG", k.tag),
+            property("Typ", k.typ.value),
+            property("Hersteller", k.hersteller, semanticIRI="0173-1#02-AAO677#002"),
+            property("Artikelnummer", k.artikelNummer, semanticIRI="0173-1#02-AAO676#003"),
+            property("Eingangsspannung", k.nennspannungEingang)
+        ])
+        
+        ### Typspezifische Attribute
         if isinstance(k, Feldgeraet):
-            for elem in [
+            addToCollection(col.value, [
                 property("Funktion",           k.funktion),
                 property("Geraetetyp",         k.geraeteTyp),
                 property("Modell",             k.modell),
@@ -174,90 +265,64 @@ class AasExporter:
                 property("Stromaufnahme",      k.stromaufnahme),
                 property("Leistung",           k.leistung),
                 property("Feinsicherung",      k.feinsicherung)
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Busklemme):
-            for elem in [
+            addToCollection(col.value, [
                 property("Modell",     k.modell),
                 property("Steckplatz", k.steckplatz, aas.datatypes.Int),
                 property("Kanaltyp",   k.kanalTyp.value if k.kanalTyp else None)
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
+            ])
             if k.kanaele:
                 col.value.add(self.channelsToCollection(k.kanaele))
-
         elif isinstance(k, Buskoppler):
-            for elem in [
+            addToCollection(col.value, [
                 property("Modell",             k.modell),
                 property("Ausgangsspannung",    k.nennspannungAusgang),
                 property("Einschaltstrom",     k.einschaltstrom),
                 property("Ueberlaststrom",     k.ueberlaststrom),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Hauptschalter):
-            for elem in [
+            addToCollection(col.value, [
                 property("Modell",     k.modell),
                 property("Polzahl",    k.polzahl, aas.datatypes.Int),
                 property("Schutzart",  k.schutzart),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Schutzschalter):
-            for elem in [
+            addToCollection(col.value, [
                 property("Modell",         k.modell),
                 property("Schaltertyp",    k.schalterTyp),
                 property("Polzahl",        k.polzahl, aas.datatypes.Int),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Netzteil):
-            p = property("Ausgangsspannung", k.nennspannungAusgang)
-            if p:
-                col.value.add(p)
-
+            addToCollection(col.value, [property("Ausgangsspannung", k.nennspannungAusgang)])
         elif isinstance(k, Sicherung):
-            for elem in [
+            addToCollection(col.value, [
                 property("Relais", k.relais),
                 property("Ziel",   k.ziel),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Relais):
-            for elem in [
+            addToCollection(col.value, [
                 property("Funktion",   k.funktion),
                 property("Sicherung",  k.sicherung),
                 property("Ziel",       k.ziel),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
-
+            ])
         elif isinstance(k, Klemme):
-            for elem in [
+            addToCollection(col.value, [
                 property("Eingang",            k.eingang),
                 property("Ausgang",            k.ausgang),
                 property("LeiterfarbeEingang", k.leiterfarbeEingang),
                 property("LeiterfarbeAusgang", k.leiterfarbeAusgang),
-            ]:
-                if elem is not None:
-                    col.value.add(elem)
+            ])
 
         return col
 
     def channelsToCollection(self, kanaele: list[Kanal]) -> aas.SubmodelElementCollection:
         """Eine Liste von Kanälen in eine verschachtelte Collection umwandeln"""
-        channelsCol = aas.SubmodelElementCollection(id_short="Kanaele")
+        channelsCol = smc("Kanaele")
         for i, kanal in enumerate(kanaele):
             label = cleanStr(kanal.bezeichnung) if kanal.bezeichnung else f"Kanal_{i+1}"
-            channelCol = aas.SubmodelElementCollection(id_short=label)
-            for elem in [
+            channelCol = smc(label)
+            addToCollection(channelCol.value, [
                 property("Bezeichnung",    kanal.bezeichnung),
                 property("Ziel",           kanal.ziel),
                 property("Protokoll",      kanal.protokoll),
@@ -265,28 +330,57 @@ class AasExporter:
                 property("Signal",         kanal.signal),
                 property("Klemme",         kanal.klemme),
                 property("Funktion",       kanal.funktion)
-            ]:
-                if elem is not None:
-                    channelCol.value.add(elem)
+            ])
             channelsCol.value.add(channelCol)
         return channelsCol
 
-    ### Submodell 3: MTP
-    def submodelMtp(self) -> aas.Submodel:
-        """MTP-Informationen: Services, Prozeduren und Instanzen"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:mtp")
-        sm.id_short = "MTP"
+    # ──────────────────────────────────────────────────────────────────────────
+    # Submodell 3: ProcessEquipmentAssembly — IDTA 02001-1-0
+    # idShort:    ProcessEquipmentAssembly
+    # semanticId: https://admin-shell.io/vdi/2658/1/0/PEASubmodel
+    #
+    # Struktur:
+    #   DisplayName     (optional, MLP)
+    #   Description     (optional, MLP)
+    #   SourceList      (optional, SMC)
+    #     |__ OpcUaServer01 (SMC)
+    #           |-- DiscoveryUrl01
+    #           |__ ApplicationUri01
+    #   Services            (PEA-spezifische Erweiterung)
+    #   SensorenAktuatoren  (PEA-spezifische Erweiterung)
+    # ──────────────────────────────────────────────────────────────────────────
+    def submodelPea(self) -> aas.Submodel:
+        """PEA-Instanzdaten nach IDTA 002001-1-0 ProcessEquipmentAssembly"""
+        sm = aas.Submodel(id_=f"{self.baseIRI}:pea")
+        sm.id_short = "ProcessEquipmentAssembly"
+        sm.semantic_id = semanticId("https://admin-shell.io/vdi/2658/1/0/PEASubmodel")
 
-        # Services
+        addToSubmodel(sm, [
+            mlProperty("DisplayName", self.pea.name, "https://admin-shell.io/vdi/2658/1/0/peaSubmodel/DisplayName"),
+            mlProperty("Description", f"Process Equipment Assembly {self.pea.name}", "https://admin-shell.io/vdi/2658/1/0/PEASubmodel/Description")
+        ])
+
+        ### SourceList -> OpcUaServer -> DiscoveryUrl + ApplicationUri
+        if self.pea.url or self.pea.ns:
+            sourceList = smc("SourceList", "https://admin-shell.io/vdi/2658/1/0/MTPSUCLib/CommunicationSet/SourceList")
+            opcuaServer = smc("OpcUaServer01", "https://admin-shell.io/vdi/2658/1/0/MTPCommunicationSUCLib/ServerAssembly/OPCUAServer")
+            addToCollection(opcuaServer.value, [
+                property("DiscoveryUrl01", self.pea.url, semanticIRI="https://admin-shell.io/idta/opcua-serverdatasheet/1/0/discovery-url"),
+                property("ApplicationUri01", self.pea.ns, semanticIRI="https://admin-shell.io/idta/opcua-serverdatasheet/1/0/application-uri"),
+            ])
+            sourceList.value.add(opcuaServer)
+            sm.submodel_element.add(sourceList)
+
+        ### Services (PEA-spezifische Erweiterung)
         if self.pea.servs:
-            servicesCol = aas.SubmodelElementCollection(id_short="Services")
+            servicesCol = smc("Services")
             for serv in self.pea.servs:
                 servicesCol.value.add(self.serviceToCollection(serv))
             sm.submodel_element.add(servicesCol)
 
-        # Sensoren und Aktuatoren
+        # Sensoren und Aktuatoren (PEA-spezifische Erweiterung)
         if self.pea.sensacts:
-            sensactsCol = aas.SubmodelElementCollection(id_short="SensorenAktuatoren")
+            sensactsCol = smc("SensorenAktuatoren")
             for inst in self.pea.sensacts:
                 sensactsCol.value.add(self.instanceToCollection(inst))
             sm.submodel_element.add(sensactsCol)
@@ -295,17 +389,15 @@ class AasExporter:
 
     def serviceToCollection(self, serv: Service) -> aas.SubmodelElementCollection:
         """Einen Service in eine Collection umwandeln"""
-        col = aas.SubmodelElementCollection(id_short=cleanStr(serv.name))
-        for elem in [
+        col = smc(serv.name)
+        addToCollection(col.value, [
             property("Name",   serv.name),
             property("ID",     serv.id),
             property("RefID",  serv.refid)
-        ]:
-            if elem is not None:
-                col.value.add(elem)
+        ])
 
         if serv.procs:
-            procs_col = aas.SubmodelElementCollection(id_short="Prozeduren")
+            procs_col = smc("Prozeduren")
             for proc in serv.procs:
                 procs_col.value.add(self.procedureToCollection(proc))
             col.value.add(procs_col)
@@ -314,27 +406,25 @@ class AasExporter:
 
     def procedureToCollection(self, proc: Procedure) -> aas.SubmodelElementCollection:
         """Eine Prozedur in eine Collection umwandeln"""
-        col = aas.SubmodelElementCollection(id_short=cleanStr(proc.name))
-        for elem in [
+        col = smc(proc.name)
+        addToCollection(col.value, [
             property("Name",           proc.name),
             property("ID",             proc.id),
             property("SelfCompleting", proc.compl)
-        ]:
-            if elem is not None:
-                col.value.add(elem)
+        ])
 
         if proc.params:
-            params_col = aas.SubmodelElementCollection(id_short="Parameter")
+            paramsCol = smc("Parameter")
             for param in proc.params:
-                params_col.value.add(self.instanceToCollection(param))
-            col.value.add(params_col)
+                paramsCol.value.add(self.instanceToCollection(param))
+            col.value.add(paramsCol)
 
         return col
 
     def instanceToCollection(self, inst: Instance) -> aas.SubmodelElementCollection:
         """Eine MTP-Instanz in eine Collection umwandeln"""
-        col = aas.SubmodelElementCollection(id_short=cleanStr(inst.name))
-        for elem in [
+        col = smc(inst.name)
+        addToCollection(col.value, [
             property("Name",       inst.name),
             property("ID",         inst.id),
             property("RefID",      inst.refid),
@@ -342,16 +432,16 @@ class AasExporter:
             property("Min",        inst.min),
             property("Max",        inst.max),
             property("Default",    inst.default)
-        ]:
-            if elem is not None:
-                col.value.add(elem)
+        ])
         return col
 
-    ### Submodell 4: Klemmenplan
+    # ──────────────────────────────────────────────────────────────────────────
+    # Submodell 4: Klemmenplan (PEA-spezifisch)
+    # ──────────────────────────────────────────────────────────────────────────
     def submodelTerminalPlan(self) -> aas.Submodel:
-        """Klemmen und Busklemmen mit vollständiger Verdrahtung"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:klemmenplan")
-        sm.id_short = "Klemmenplan"
+        """Klemmen und Busklemmen mit vollständiger Verdrahtung (PEA-spezifisch)"""
+        sm = aas.Submodel(id_=f"{self.baseIRI}:terminalplan")
+        sm.id_short = "TerminalPlan"
 
         klemmen = self.pea.getComponentsByType(KomponentenTyp.KLEMME)
         for k in klemmen:
@@ -359,7 +449,7 @@ class AasExporter:
 
         busklemmen = self.pea.getComponentsByType(KomponentenTyp.BUSKLEMME)
         if busklemmen:
-            busCol = aas.SubmodelElementCollection(id_short="Busklemmen")
+            busCol = smc("Busklemmen")
             for bk in busklemmen:
                 busCol.value.add(self.componentToCollection(bk))
             sm.submodel_element.add(busCol)
