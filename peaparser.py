@@ -12,12 +12,14 @@ peaparser.py
         - HC10_Feldgeräte.xlsx              Feldgeräte (Sensoren, Aktuatoren, Motoren)
         - HC10_Busklemmen_Kanäle.xlsx       Busklemmen mit Signalkanälen
         - HC10_Klemmenplan.xlsx             Klemmenplan und Verdrahtung
-    
+    - DEXPI-Datei(.xml, Extensible ML):
+        Aspekte der Anlagenplanung: Rohrleitungstopologie und deren grafische Darstellung, die Instrumentierungsstruktur sowie die Tag-Namen    
+
     Versionierung
     -------------
     Bei jedem Lauf werden die SHA-256-Prüfsummen der Excel-Dateien mit dem letzten gespeicherten Stand verglichen. 
-    Bei Änderungen wird automatisch eine neue Version nach Semantic Versioning erstellt (Major / Minor / Patch) und 
-    als JSON-Snapshot unter {PEA-Name}_Versionen/pea_v{Version}.json gespeichert. 
+    Bei Änderungen wird automatisch eine NEWe Version nach Semantic Versioning erstellt (Major / Minor / Patch) und 
+    als JSON-Snapshot unter {PEA-Name}_versions/pea_v{Version}.json gespeichert. 
     Metadaten und Versionshistorie werden in metadaten.json bzw. historie.json abgelegt.
 
     Abhängigkeiten
@@ -38,672 +40,56 @@ import re
 
 ### Statische Variablen
 TESTPATH = r"Artefakte"
+# TESTDEXPI = ""
 TESTMTP = 'HC10_manifest_new.aml'
 TESTDOC1 = 'HC10_Komponenten.xlsx'
 TESTDOC2 = 'HC10_Feldgeräte.xlsx'
 TESTDOC3 = 'HC10_Busklemmen_Kanäle.xlsx'
 TESTDOC4 = 'HC10_Klemmenplan.xlsx'
 NAMESPACE = "{http://www.dke.de/CAEX}"
-UNIT_MAP: Dict[int, str] = {
-    1000: "Kelvin",
-    1001: "Grad Celsius",
-    1002: "Grad Fahrenheit",
-    1003: "Grad Rankine",
-    1004: "Radiant",
-    1005: "Grad",
-    1006: "Minute",
-    1007: "Sekunde",
-    1008: "Gon",
-    1009: "Umdrehung",
-    1010: "Meter",
-    1011: "Kilometer",
-    1012: "Zentimeter",
-    1013: "Millimeter",
-    1014: "Mikrometer",
-    1015: "Nanometer",
-    1016: "Picometer",
-    1017: "Angstrom",
-    1018: "Fuß",
-    1019: "Zoll",
-    1020: "Yard",
-    1021: "Meile",
-    1022: "Nautische Meile",
-    1023: "Quadratmeter",
-    1024: "Quadratkilometer",
-    1025: "Quadratzentimeter",
-    1026: "Quadratdezimeter",
-    1027: "Quadratmillimeter",
-    1028: "Ar",
-    1029: "Hektar",
-    1030: "Quadratzoll",
-    1031: "Quadratfuß",
-    1032: "Quadratyard",
-    1033: "Quadratmeile",
-    1034: "Kubikmeter",
-    1035: "Kubikdezimeter",
-    1036: "Kubikzentimeter",
-    1037: "Kubikmillimeter",
-    1038: "Liter",
-    1039: "Zentiliter",
-    1040: "Milliliter",
-    1041: "Hektoliter",
-    1042: "Kubikzoll",
-    1043: "Kubikfuß",
-    1044: "Kubikyard",
-    1045: "Kubikmeile",
-    1046: "Pint",
-    1047: "Quart",
-    1048: "US-Gallonen",
-    1049: "Imperial Gallonen",
-    1050: "Bushel",
-    1051: "Barrel",
-    1052: "Barrel flüssig",
-    1053: "Normkubikfuß",
-    1054: "Sekunde",
-    1055: "Kilosekunde",
-    1056: "Millisekunde",
-    1057: "Mikrosekunde",
-    1058: "Minute",
-    1059: "Stunde",
-    1060: "Tag",
-    1061: "Meter pro Sekunde",
-    1062: "Millimeter pro Sekunde",
-    1063: "Meter pro Stunde",
-    1064: "Kilometer pro Stunde",
-    1065: "Knoten",
-    1066: "Zoll pro Sekunde",
-    1067: "Fuß pro Sekunde",
-    1068: "Yard pro Sekunde",
-    1069: "Zoll pro Minute",
-    1070: "Fuß pro Minute",
-    1071: "Yard pro Minute",
-    1072: "Zoll pro Stunde",
-    1073: "Fuß pro Stunde",
-    1074: "Yard pro Stunde",
-    1075: "Meilen pro Stunde",
-    1076: "Meter pro Quadratsekunde",
-    1077: "Hertz",
-    1078: "Terahertz",
-    1079: "Gigahertz",
-    1080: "Megahertz",
-    1081: "Kilohertz",
-    1082: "Pro Sekunde",
-    1083: "Pro Minute",
-    1084: "Umdrehungen pro Sekunde",
-    1085: "Umdrehungen pro Minute",
-    1086: "Radiant pro Sekunde",
-    1087: "Pro Quadratsekunden",
-    1088: "Kilogramm",
-    1089: "Gramm",
-    1090: "Milligramm",
-    1091: "Megagramm",
-    1092: "Metrische Tonne",
-    1093: "Unze",
-    1094: "Pfund",
-    1095: "US-Tonne",
-    1096: "Britische Tonne",
-    1097: "Kilogramm pro Kubikmeter",
-    1098: "Megagramm pro Kubikmeter",
-    1099: "Kilogramm pro Kubikdezimeter",
-    1100: "Gramm pro Kubikzentimeter",
-    1101: "Gramm pro Kubikmeter",
-    1102: "Metrische Tonne pro Kubikmeter",
-    1103: "Kilogramm pro Liter",
-    1104: "Gramm pro Milliliter",
-    1105: "Gramm pro Liter",
-    1106: "Pfund pro Kubikzoll",
-    1107: "Pfund pro Kubikfuß",
-    1108: "Pfund pro US-Gallonen",
-    1109: "US-Tonnen pro Kubikyard",
-    1110: "Grad Twaddell",
-    1111: "Grad Baumé (schwer)",
-    1112: "Grad Baumé (leicht)",
-    1113: "Grad API",
-    1114: "Specific gravity unit_MAP",
-    1115: "Kilogramm pro Meter",
-    1116: "Milligramm pro Meter",
-    1117: "Tex",
-    1118: "Kilogramm mal Quadratmeter",
-    1119: "Kilogramm mal Meter pro Sekunde",
-    1120: "Newton",
-    1121: "Meganewton",
-    1122: "Kilonewton",
-    1123: "Millinewton",
-    1124: "Mikronewton",
-    1125: "Kilogramm mal Quadratmeter pro Sekunde",
-    1126: "Newton mal Meter",
-    1127: "Meganewton mal Meter",
-    1128: "Kilonewton mal Meter",
-    1129: "Millinewton mal Meter",
-    1130: "Pascal",
-    1131: "Gigapascal",
-    1132: "Megapascal",
-    1133: "Kilopascal",
-    1134: "Millipascal",
-    1135: "Mikropascal",
-    1136: "Hektopascal",
-    1137: "Bar",
-    1138: "Millibar",
-    1139: "Torr",
-    1140: "Atmosphären",
-    1141: "Pfund pro Quadratzoll",
-    1142: "Pfund pro quadratinch (absolut)",
-    1143: "Pfund pro quadratinch (gauge)",
-    1144: "Gramm pro Quadratzentimeter",
-    1145: "Kilogramm pro Quadratzentimeter",
-    1146: "Zoll Wassersäule",
-    1147: "Zoll Wassersäule bei 4 Grad Celsius",
-    1148: "Zoll Wassersäule bei 68 Grad Fahrenheit",
-    1149: "Millimeter Wassersäule",
-    1150: "Millimeter Wassersäule bei 4 Grad Celsius",
-    1151: "Millimeter Wassersäule bei 68 Grad Fahrenheit",
-    1152: "Fuß Wassersäule",
-    1153: "Fuß Wassersäule bei 4 Grad Celsius",
-    1154: "Fuß Wassersäule bei 68 Grad Fahrenheit",
-    1155: "Zoll Quecksilbersäule",
-    1156: "Zoll Quecksilbersäule bei 0 Grad Celsius",
-    1157: "Millimeter Quecksilbersäule",
-    1158: "Millimeter Quecksilbersäule bei 0 Grad Celsius",
-    1159: "Pascalsekunde",
-    1160: "Quadratmeter pro Sekunde",
-    1161: "Poise",
-    1162: "Zentipoise",
-    1163: "Stokes",
-    1164: "Zentistokes",
-    1165: "Newton pro Meter",
-    1166: "Millinewton pro Meter",
-    1167: "Joule",
-    1168: "Exajoule",
-    1169: "Petajoule",
-    1170: "Terajoule",
-    1171: "Gigajoule",
-    1172: "Megajoule",
-    1173: "Kilojoule",
-    1174: "Millijoule",
-    1175: "Wattstunde",
-    1176: "Terawattstunde",
-    1177: "Gigawattstunde",
-    1178: "Megawattstunde",
-    1179: "Kilowattstunde",
-    1180: "Kalorie (thermochemisch)",
-    1181: "Kilokalorie (thermochemisch)",
-    1182: "Megakalorie (thermochemisch)",
-    1183: "British thermal unit",
-    1184: "Decatherm",
-    1185: "Fuß mal Pfund",
-    1186: "Watt",
-    1187: "Terawatt",
-    1188: "Gigawatt",
-    1189: "Megawatt",
-    1190: "Kilowatt",
-    1191: "Milliwatt",
-    1192: "Mikrowatt",
-    1193: "Nanowatt",
-    1194: "Picowatt",
-    1195: "Megakalorie pro Stunde",
-    1196: "Megajoule pro Stunde",
-    1197: "Britische thermische Einheit pro Stunde",
-    1198: "Pferdestärke",
-    1199: "Watt pro Meter mal Kelvin",
-    1200: "Watt pro Quadratmeter mal Kelvin",
-    1201: "Quadratmeter mal Kelvin pro Watt",
-    1202: "Joule pro Kelvin",
-    1203: "Kilojoule pro Kelvin",
-    1204: "Joule pro Kilogramm mal Kelvin",
-    1205: "Kilojoule pro Kilogramm mal Kelvin",
-    1206: "Joule pro Kilogramm",
-    1207: "Megajoule pro Kilogramm",
-    1208: "Kilojoule pro Kilogramm",
-    1209: "Ampere",
-    1210: "Kiloampere",
-    1211: "Milliampere",
-    1212: "Mikroampere",
-    1213: "Nanoampere",
-    1214: "Picoampere",
-    1215: "Coulomb",
-    1216: "Megacoulomb",
-    1217: "Kilocoulomb",
-    1218: "Mikrocoulomb",
-    1219: "Nanocoulomb",
-    1220: "Picocoulomb",
-    1221: "Amperestunde",
-    1222: "Coulomb pro Kubikmeter",
-    1223: "Coulomb pro Kubikmillimeter",
-    1224: "Coulomb pro Kubikzentimeter",
-    1225: "Kilocoulomb pro Kubikmeter",
-    1226: "Millicoulomb pro Kubikmeter",
-    1227: "Mikrocoulomb pro Kubikmeter",
-    1228: "Coulomb pro Quadratmeter",
-    1229: "Coulomb pro Quadratmillimeter",
-    1230: "Coulomb pro Quadratzentimeter",
-    1231: "Kilocoulomb pro Quadratmeter",
-    1232: "Millicoulomb pro Quadratmeter",
-    1233: "Mikrocoulomb pro Quadratmeter",
-    1234: "Volt pro Meter",
-    1235: "Megavolt pro Meter",
-    1236: "Kilovolt pro Meter",
-    1237: "Volt pro Zentimeter",
-    1238: "Millivolt pro Meter",
-    1239: "Mikrovolt pro Meter",
-    1240: "Volt",
-    1241: "Megavolt",
-    1242: "Kilovolt",
-    1243: "Millivolt",
-    1244: "Mikrovolt",
-    1245: "Farad",
-    1246: "Millifarad",
-    1247: "Mikrofarad",
-    1248: "Nanofarad",
-    1249: "Picofarad",
-    1250: "Farad pro Meter",
-    1251: "Mikrofarad pro Meter",
-    1252: "Nanofarad pro Meter",
-    1253: "Picofarad pro Meter",
-    1254: "Coulomb mal Meter",
-    1255: "Ampere pro Quadratmeter",
-    1256: "Megaampere pro Quadratmeter",
-    1257: "Ampere pro Quadratzentimeter",
-    1258: "Kiloampere pro Quadratmeter",
-    1259: "Ampere pro Meter",
-    1260: "Kiloampere pro Meter",
-    1261: "Ampere pro Zentimeter",
-    1262: "Tesla",
-    1263: "Millitesla",
-    1264: "Mikrotesla",
-    1265: "Nanotesla",
-    1266: "Weber",
-    1267: "Milliweber",
-    1268: "Weber pro Meter",
-    1269: "Kiloweber pro Meter",
-    1270: "Henry",
-    1271: "Millihenry",
-    1272: "Mikrohenry",
-    1273: "Nanohenry",
-    1274: "Picohenry",
-    1275: "Henry pro Meter",
-    1276: "Mikrohenry pro Meter",
-    1277: "Nanohenry pro Meter",
-    1278: "Ampere mal Quadratmeter",
-    1279: "Newton mal Quadratmeter pro Ampere",
-    1280: "Weber mal Meter",
-    1281: "Ohm",
-    1282: "GigaOhm",
-    1283: "MegaOhm",
-    1284: "KiloOhm",
-    1285: "MilliOhm",
-    1286: "MikroOhm",
-    1287: "Siemens",
-    1288: "Kilosiemens",
-    1289: "Millisiemens",
-    1290: "Mikrosiemens",
-    1291: "Ohm mal Meter",
-    1292: "GigaOhm mal Meter",
-    1293: "MegaOhm mal Meter",
-    1294: "KiloOhm mal Meter",
-    1295: "Ohm mal Zentimeter",
-    1296: "MilliOhm mal Meter",
-    1297: "MikroOhm mal Meter",
-    1298: "NanoOhm mal Meter",
-    1299: "Siemens pro Meter",
-    1300: "Megasiemens pro Meter",
-    1301: "Kilosiemens pro Meter",
-    1302: "Millisiemens pro Zentimeter",
-    1303: "Mikrosiemens pro Millimeter",
-    1304: "Pro Henry",
-    1305: "Steradiant",
-    1306: "Watt pro Steradiant",
-    1307: "Watt pro Steradiant mal Quadratmeter",
-    1308: "Watt pro Quadratmeter",
-    1309: "Lumen",
-    1310: "Lumensekunde",
-    1311: "Lumenstunde",
-    1312: "Lumen pro Quadratmeter",
-    1313: "Lumen pro Watt",
-    1314: "Lux",
-    1315: "Luxsekunde",
-    1316: "Candela",
-    1317: "Candela pro Quadratmeter",
-    1318: "Gramm pro Sekunde",
-    1319: "Gramm pro Minute",
-    1320: "Gramm pro Stunde",
-    1321: "Gramm pro Tag",
-    1322: "Kilogramm pro Sekunde",
-    1323: "Kilogramm pro Minute",
-    1324: "Kilogramm pro Stunde",
-    1325: "Kilogramm pro Tag",
-    1326: "Metrische Tonne pro Sekunde",
-    1327: "Metrische Tonne pro Minute",
-    1328: "Metrische Tonne pro Stunde",
-    1329: "Metrische Tonne pro Tag",
-    1330: "Pfund pro Sekunde",
-    1331: "Pfund pro Minute",
-    1332: "Pfund pro Stunde",
-    1333: "Pfund pro Tag",
-    1334: "US-Tonnen pro Sekunde",
-    1335: "US-Tonnen pro Minute",
-    1336: "US-Tonnen pro Stunde",
-    1337: "US-Tonnen pro Tag",
-    1338: "Britische Tonnen pro Sekunde",
-    1339: "Britische Tonnen pro Minute",
-    1340: "Britische Tonnen pro Stunde",
-    1341: "Britische Tonnen pro Tag",
-    1342: "Prozent",
-    1343: "Prozent Feststoffe pro Gewichtseinheit",
-    1344: "Prozent Feststoffe pro Volumeneinheit",
-    1345: "Prozent Dampfqualität",
-    1346: "Grad plato",
-    1347: "Kubikmeter pro Sekunde",
-    1348: "Kubikmeter pro Minute",
-    1349: "Kubikmeter pro Stunde",
-    1350: "Kubikmeter pro Tag",
-    1351: "Liter pro Sekunde",
-    1352: "Liter pro Minute",
-    1353: "Liter pro Stunde",
-    1354: "Liter pro Tag",
-    1355: "Megaliter pro Tag",
-    1356: "Kubikfuß pro Sekunde",
-    1357: "Kubikfuß pro Minute",
-    1358: "Kubikfuß pro Stunde",
-    1359: "Kubikfuß pro Tag",
-    1360: "Standard Kubikfuß pro Minute",
-    1361: "Standard Kubikfuß pro Stunde",
-    1362: "US-Gallonen pro Sekunde",
-    1363: "US-Gallonen pro Minute",
-    1364: "US-Gallonen pro Stunde",
-    1365: "US-Gallonen pro Tag",
-    1366: "Mega US-Gallonen pro Tag",
-    1367: "Imperial Gallonen pro Sekunde",
-    1368: "Imperial Gallonen pro Minute",
-    1369: "Imperial Gallonen pro Stunde",
-    1370: "Imperial Gallonen pro Tag",
-    1371: "Barrel pro Sekunde",
-    1372: "Barrel pro Minute",
-    1373: "Barrel pro Stunde",
-    1374: "Barrel pro Tag",
-    1375: "Watt pro Quadratmeter",
-    1376: "Milliwatt pro Quadratmeter",
-    1377: "Mikrowatt pro Quadratmeter",
-    1378: "Picowatt pro Quadratmeter",
-    1379: "Pascalsekunde pro Kubikmeter",
-    1380: "Newtonsekunde pro Meter",
-    1381: "Pascalsekunde pro Meter",
-    1382: "Bel",
-    1383: "Dezibel",
-    1384: "Mol",
-    1385: "Kilomol",
-    1386: "Millimol",
-    1387: "Mikromol",
-    1388: "Kilogramm pro Mol",
-    1389: "Gramm pro Mol",
-    1390: "Kubikmeter pro Mol",
-    1391: "Kubikdezimeter pro Mol",
-    1392: "Kubikzentimeter pro Mol",
-    1393: "Liter pro Mol",
-    1394: "Joule pro Mol",
-    1395: "Kilojoule pro Mol",
-    1396: "Joule pro Mol mal Kelvin",
-    1397: "Mol pro Kubikmeter",
-    1398: "Mol pro Kubikdezimeter",
-    1399: "Mol pro Liter",
-    1400: "Mol pro Kilogramm",
-    1401: "Millimol pro Kilogramm",
-    1402: "Becquerel",
-    1403: "Megabecquerel",
-    1404: "Kilobecquerel",
-    1405: "Becquerel pro Kilogramm",
-    1406: "Kilobecquerel pro Kilogramm",
-    1407: "Megabecquerel pro Kilogramm",
-    1408: "Grau",
-    1409: "Milligray",
-    1410: "Rad",
-    1411: "Sievert",
-    1412: "Millisievert",
-    1413: "Rem",
-    1414: "Coulomb pro Kilogramm",
-    1415: "Millicoulomb pro Kilogramm",
-    1416: "Röntgen",
-    1417: "Magnetische Energiedichte",
-    1418: "Pro Elektronenvolt pro Kubikmeter",
-    1419: "Kubikmeter pro Coulomb",
-    1420: "Volt pro Kelvin",
-    1421: "Millivolt pro Kelvin",
-    1422: "pH-Wert",
-    1423: "Teile pro Million",
-    1424: "Teile pro Milliarde",
-    1425: "Teile pro Billion",
-    1426: "Grad Brix",
-    1427: "Grad Balling",
-    1428: "Proof per volume",
-    1429: "Proof per mass",
-    1430: "Pfund pro Imperial Gallone",
-    1431: "Kilokalorie pro Sekunde",
-    1432: "Kilokalorie pro Minute",
-    1433: "Kilokalorie pro Stunde",
-    1434: "Kilokalorie pro Tag",
-    1435: "Megakalorie pro Sekunde",
-    1436: "Megakalorie pro Minute",
-    1437: "Megakalorie pro Tag",
-    1438: "Kilojoule pro Sekunde",
-    1439: "Kilojoule pro Minute",
-    1440: "Kilojoule pro Stunde",
-    1441: "Kilojoule pro Tag",
-    1442: "Megajoule pro Sekunde",
-    1443: "Megajoule pro Minute",
-    1444: "Megajoule pro Tag",
-    1445: "Britische thermische Einheit pro Sekunde",
-    1446: "Britische thermische Einheit pro Minute",
-    1447: "Britische thermische Einheit pro Tag",
-    1448: "Mikro US-Gallone pro Sekunde",
-    1449: "Milli US-Gallone pro Sekunde",
-    1450: "Kilo US-Gallone pro Sekunde",
-    1451: "Mega US-Gallone pro Sekunde",
-    1452: "Mikro US-Gallone pro Minute",
-    1453: "Milli US-Gallone pro Minute",
-    1454: "Kilo US-Gallone pro Minute",
-    1455: "Mega US-Gallone pro Minute",
-    1456: "Mikro US-Gallone pro Stunde",
-    1457: "Milli US-Gallone pro Stunde",
-    1458: "Kilo US-Gallone pro Stunde",
-    1459: "Mega US-Gallone pro Stunde",
-    1460: "Mikro US-Gallone pro Tag",
-    1461: "Milli US-Gallone pro Tag",
-    1462: "Kilo US-Gallone pro Tag",
-    1463: "Mikro Imperial Gallone pro Sekunde",
-    1464: "Milli Imperial Gallone pro Sekunde",
-    1465: "Kilo Imperial Gallone pro Sekunde",
-    1466: "Mega Imperial Gallone pro Sekunde",
-    1467: "Mikro Imperial Gallone pro Minute",
-    1468: "Milli Imperial Gallone pro Minute",
-    1469: "Kilo Imperial Gallone pro Minute",
-    1470: "Mega Imperial Gallone pro Minute",
-    1471: "Mikro Imperial Gallone pro Stunde",
-    1472: "Milli Imperial Gallone pro Stunde",
-    1473: "Kilo Imperial Gallone pro Stunde",
-    1474: "Mega Imperial Gallone pro Stunde",
-    1475: "Mikro Imperial Gallone pro Tag",
-    1476: "Milli Imperial Gallone pro Tag",
-    1477: "Kilo Imperial Gallone pro Tag",
-    1478: "Mega Imperial Gallone pro Tag",
-    1479: "Mikrobarrel pro Sekunde",
-    1480: "Millibarrel pro Sekunde",
-    1481: "Kilobarrel pro Sekunde",
-    1482: "Megabarrel pro Sekunde",
-    1483: "Mikrobarrel pro Minute",
-    1484: "Millibarrel pro Minute",
-    1485: "Kilobarrel pro Minute",
-    1486: "Megabarrel pro Minute",
-    1487: "Mikrobarrel pro Stunde",
-    1488: "Millibarrel pro Stunde",
-    1489: "Kilobarrel pro Stunde",
-    1490: "Megabarrel pro Stunde",
-    1491: "Mikrobarrel pro Tag",
-    1492: "Millibarrel pro Tag",
-    1493: "Kilobarrel pro Tag",
-    1494: "Megabarrel pro Tag",
-    1495: "Kubikmikrometer pro Sekunde",
-    1496: "Kubikmillimeter pro Sekunde",
-    1497: "Kubikkilometer pro Sekunde",
-    1498: "Kubikmegameter pro Sekunde",
-    1499: "Kubikmikrometer pro Minute",
-    1500: "Kubikmillimeter pro Minute",
-    1501: "Kubikkilometer pro Minute",
-    1502: "Kubikmegameter pro Minute",
-    1503: "Kubikmikrometer pro Stunde",
-    1504: "Kubikmillimeter pro Stunde",
-    1505: "Kubikkilometer pro Stunde",
-    1506: "Kubikmegameter pro Stunde",
-    1507: "Kubikmikrometer pro Tag",
-    1508: "Kubikmillimeter pro Tag",
-    1509: "Kubikkilometer pro Tag",
-    1510: "Kubikmegameter pro Tag",
-    1511: "Kubikzentimeter pro Sekunde",
-    1512: "Kubikzentimeter pro Minute",
-    1513: "Kubikzentimeter pro Stunde",
-    1514: "Kubikzentimeter pro Tag",
-    1515: "Kilokalorie pro Kilogramm",
-    1516: "Britische thermische Einheit pro Pfund",
-    1517: "Kiloliter",
-    1518: "Kiloliter pro Minute",
-    1519: "Kiloliter pro Stunde",
-    1520: "Kiloliter pro Tag",
-    1551: "Siemens pro Zentimeter",
-    1552: "Mikrosiemens pro Zentimeter",
-    1553: "Millisiemens pro Meter",
-    1554: "Mikrosiemens pro Meter",
-    1555: "Megaohm Zentimeter",
-    1556: "Kiloohm Zentimeter",
-    1557: "Gewichtprozent",
-    1558: "Milligramm pro Liter",
-    1559: "Mikogramm pro Liter",
-    1560: "Prozentuale Sättigung",
-    1561: "Volumen pro Million",
-    1562: "Volumenprozent",
-    1563: "Milliliter pro Minute",
-    1564: "Milligramm pro Kubikzentimeter",
-    1565: "Milligramm pro Liter",
-    1566: "Milligramm pro Kubikmeter",
-    1567: "Karat",
-    1568: "Pfund (troy or apothecary)",
-    1569: "Unze (troy or apothecary)",
-    1570: "Unze (U.S. fluid)",
-    1571: "Kubikzentimeter",
-    1572: "acre foot",
-    1573: "Kubikmeter",
-    1574: "Liter",
-    1575: "Standard Kubikmeter",
-    1576: "Standard Liter",
-    1577: "Milliliter pro Sekunde",
-    1578: "Milliliter pro Stunde",
-    1579: "Milliliter pro Tag",
-    1580: "acre foot pro Sekunde",
-    1581: "acre foot pro Minute",
-    1582: "acre foot pro Stunde",
-    1583: "acre foot pro Tag",
-    1584: "Unze pro Sekunde",
-    1585: "Unze pro Minute",
-    1586: "Unze pro Stunde",
-    1587: "Unze pro Tag",
-    1588: "Standardkubikmeter pro Sekunde",
-    1589: "Standardkubikmeter pro Minute",
-    1590: "Standardkubikmeter pro Stunde",
-    1591: "Standardkubikmeter pro Tag",
-    1592: "Standardliter pro Sekunde",
-    1593: "Standardliter pro Minute",
-    1594: "Standardliter pro Stunde",
-    1595: "Standardliter pro Tag",
-    1596: "Standardkubikmeter pro Sekunde",
-    1597: "Standardkubikmeter pro Minute",
-    1598: "Standardkubikmeter pro Stunde",
-    1599: "Standardkubikmeter pro Tag",
-    1600: "Standardliter pro Sekunde",
-    1601: "Standardliter pro Minute",
-    1602: "Standardliter pro Stunde",
-    1603: "Standardliter pro Tag",
-    1604: "Standardkubikfuß pro Sekuknde",
-    1605: "Standardkubikfuß pro Tag",
-    1606: "Unze pro Sekunde",
-    1607: "Unze pro Minute",
-    1608: "Unze pro Stunde",
-    1609: "Unze pro Tag",
-    1610: "Pascal (absolut)",
-    1611: "Pascal (gauge)",
-    1612: "Gigapascal (absolut)",
-    1613: "Gigapascal (Gauge)",
-    1614: "Megapascal (absolut)",
-    1615: "Megapascal (Gauge)",
-    1616: "Kilopascal (absolut)",
-    1617: "Kilopascal (Gauge)",
-    1618: "Millipascal (absolut)",
-    1619: "Millipascal (Gauge)",
-    1620: "Micropascal (absolut)",
-    1621: "Micropascal (Gauge)",
-    1622: "Hektopascal (absolut)",
-    1623: "Hektopascal (Gauge)",
-    1624: "Grammkraft pro Quadratzentimeter (absolut)",
-    1625: "Grammkraft pro Quadratzentimeter (Gauge)",
-    1626: "Kilogrammkraft pro Quadratzentimeter (absolut)",
-    1627: "Kilogrammkraft pro Quadratzentimeter (Gauge)",
-    1628: "Standarddichte bei 4°C",
-    1629: "Standarddichte bei 15°C",
-    1630: "Standarddichte bei 20°C",
-    1631: "Metrische Pferdestärken",
-    1632: "Teile pro Billion",
-    1633: "Hektoliter pro Sekunde",
-    1634: "Hektoliter pro Minute",
-    1635: "Hektoliter pro Stunde",
-    1636: "Hektoliter pro Tag",
-    1637: "Barrel (US flüssig) pro Sekunde",
-    1638: "Barrel (US flüssig) pro Minute",
-    1639: "Barrel (US flüssig) pro Stunde",
-    1640: "Barrel (US flüssig) pro Tag",
-    1641: "Barrel (U.S. federal)",
-    1642: "Barrel (U.S. federal) pro Sekunde",
-    1643: "Barrel (U.S. federal) pro Minute",
-    1644: "Barrel (U.S. federal) pro Stunde",
-    1645: "Barrel (U.S. federal) pro Tag",
-    1999: "Spezial",
-}
-LINE_WIDTH = shutil.get_terminal_size().columns
+from unit_map import UNIT_MAP
+TERMINAL_WIDTH = shutil.get_terminal_size().columns
 
 
 class PeaParser:
     """Die technische Dokumentation einer PEA erfassen und versionieren"""
     def __init__(self, basepath: str):
-        self.basepath = Path(basepath)       # Verzeichnis, in dem alle PEA-Datenquellen und -Versionen enthalten sind 
-        self.pea = Pea()
-        self.workbooks: Dict[str, openpyxl.Workbook] = {}
-        self.peaDir: Path = None
+        self.basepath = Path(basepath) # Artefakte
+        self.pea = Pea() # PEA, dessen Daten geparst werden sollen
+        self.workbooks: Dict[str, openpyxl.Workbook] = {} # Arbeitsmappen
+        self.peaDir: Path = None # Verzeichnis, in dem alle versions der PEA gespeichert werden
 
-        self.metadataFile = self.basepath / "metadaten.json"
-        self.historyFile = self.basepath / "historie.json"
-        self.metadata = self.loadMetadata()
-        self.history = self.loadHistory()
-
+        self.metadataFile = self.basepath / "metadata.json"
+        self.historyFile = self.basepath / "history.json"
+        self.metadata = self.loadMetadata() # Metadaten laden
+        self.history = self.loadHistory() # Versionshistorie laden
+        self.fileHashes: Dict[str, str] = {} # Cache für SHA-256-Prüfsummen
         self.excelFiles = {
-            'komponenten': TESTDOC1,
-            'feldgeraete': TESTDOC2,  
-            'busklemmen': TESTDOC3,
-            'klemmen': TESTDOC4
+            'components': TESTDOC1,
+            'fielddevices': TESTDOC2,  
+            'busterminals': TESTDOC3,
+            'terminals': TESTDOC4#,
+            #'apparatus': TESTDEXPI
         }
 
     def parse(self) -> Pea:
         """Hauptmethode zum Parsen aller Dateien"""
-        self.parseMtp()                 # MTP-Informationen parsen
+        self.parseMtp()                 # MTP-Informationen
 
-        # PEA-Echtzeitdaten in der richtigen Reihenfolge parsen
         self.loadWorkbooks()
         self.parseComponents()          # Komponenten der PEA
         self.parseFieldDevices()        # Feldgeräte der PEA
         self.parseBusTerminals()        # Busklemmen und Kanälen
         self.parseTerminalPlan()        # Klemmen und Verdrahtung
+        # self.parseDexpi()               # RI-Fließbild
 
-        self.peaDir = self.basepath / f"{self.pea.name}_Versionen"
+        self.peaDir = self.basepath / f"{self.pea.name}_versions"
         self.peaDir.mkdir(exist_ok=True)
         
         return self.pea
 
     def parseMtp(self):
-        # Mtp-Datei parsen
+        """MTP-Datei parsen"""
         tree = parse(self.basepath / TESTMTP)
         root = tree.getroot()
         mtp = self.pea
@@ -728,8 +114,8 @@ class PeaParser:
                                 for instNode in node.iter(f"{NAMESPACE}InternalElement"):
                                     if (instNode.get("Name") == "InstanceList" or 
                                         instNode.get("Name") == "Instances" or
-                                        instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/MtpElement/MtpInformationLabel" or
-                                        instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/MtpElement/WebServerUrlInfo" or
+                                        instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/PeaElement/PeaInformationLabel" or
+                                        instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/PeaElement/WebServerUrlInfo" or
                                         instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/ServiceElement/ProcedureHealthView"):
                                         continue
                                     inst = Instance(name=instNode.get("Name"), id=instNode.get("ID"))
@@ -755,15 +141,19 @@ class PeaParser:
                                             inst.paramElem[attrName]['ID'] = interfaceLookup.get(val)
                                             inst.paramElem[attrName]['Default'] = defaultVal
                                             if attrName == "VReq":
-                                                inst.default = float(defaultVal) 
+                                                if defaultVal is not None:
+                                                    inst.default = float(defaultVal) 
                                             elif attrName == "VMin":
-                                                inst.addMin(float(defaultVal))
+                                                if defaultVal is not None:
+                                                    inst.addMin(float(defaultVal))
                                             elif attrName == "VMax":
-                                                inst.addMax(float(defaultVal))
+                                                if defaultVal is not None:
+                                                    inst.addMax(float(defaultVal))
                                             elif attrName == "VUnit":
-                                                unitId = int(defaultVal)
-                                                inst.unitval = unitId
-                                                inst.addUnit(self.getUnit(unitId)) 
+                                                if defaultVal is not None:
+                                                    unitId = int(defaultVal)
+                                                    inst.unitval = unitId
+                                                    inst.addUnit(self.getUnit(unitId)) 
 
                                     # Eine Instanz zur MTP hinzufügen
                                     mtp.addInstance(inst)
@@ -840,10 +230,10 @@ class PeaParser:
                                     if paramNode.tag == f"{NAMESPACE}InternalElement":
                                         for refNode in paramNode.iter(f"{NAMESPACE}Attribute"):
                                             if refNode.get("Name") == "RefID" and mtp.hasInstance(refNode.findtext(f"{NAMESPACE}Value")):
-                                                # get the instance the procedure refers to
+                                                # Die Instanz abrufen, auf die sich die Prozedur bezieht
                                                 procParam = mtp.getInstance(refNode.findtext(f"{NAMESPACE}Value"))
 
-                                                # add the instance to the procedure's params
+                                                # Die Instanz zu den Parametern der Prozedur hinzufügen
                                                 proc.addParameter(procParam)
                                     elif paramNode.tag == f"{NAMESPACE}Attribute" and paramNode.get("Name") == "IsSelfCompleting":
                                         proc.setSelfCompleting(paramNode.findtext(f"{NAMESPACE}Value"))
@@ -863,16 +253,20 @@ class PeaParser:
                         if gchild.tag == f"{NAMESPACE}Attribute":
                             # Breite
                             if gchild.get("Name") == "Width":
-                                if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                    hmi.width = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                    hmi.width = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                v = gchild.findtext(f"{NAMESPACE}Value")
+                                d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                if v is not None:
+                                    hmi.width = int(v)
+                                elif d is not None:
+                                    hmi.width = int(d)
                             # Höhe
                             elif gchild.get("Name") == "Height":
-                                if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                    hmi.height = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                    hmi.height = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                v = gchild.findtext(f"{NAMESPACE}Value")
+                                d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                if v is not None:
+                                    hmi.height = int(v)
+                                elif d is not None:
+                                    hmi.height = int(d)
                             # Hierarchie-Level
                             elif gchild.get("Name") == "HierarchyLevel":
                                 if gchild.findtext(f"{NAMESPACE}Value") is not None:
@@ -957,7 +351,7 @@ class PeaParser:
                                 visObj.ports.append(port)
                             hmi.visuals.append(visObj)
                         elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Junction":
-                            # Topologie-Objekte hinzufügen
+                            # Topologie Objekte hinzufügen
                             junc = Junction()
                             junc.name = gchild.get("Name")
                             # x-Koordinate
@@ -992,7 +386,7 @@ class PeaParser:
                                 junc.ports.append(port)
                             hmi.juncts.append(junc)
                         elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Sink":
-                            # add sink objects
+                            # Source Objekte hinzufügen
                             sinkObj = Sink()
                             sinkObj.name = gchild.get("Name")
                             # x-Koordinate
@@ -1032,7 +426,7 @@ class PeaParser:
                                 sinkObj.ports.append(port)
                             hmi.sinks.append(sinkObj)
                         elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Source":
-                            # add Quelle-Objects
+                            # Source Objekte hinzufügen
                             sourceObj = Source()
                             sourceObj.name = gchild.get("Name")
                             # x-Koordinate
@@ -1107,7 +501,7 @@ class PeaParser:
                                 pipeObj.ports.append(port)
                             hmi.pipes.append(pipeObj)
                         elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/FunctionLine":
-                            # Funktionslinie Objekte hinzufügen
+                            # FunctionLine Objekte hinzufügen
                             functlinObj = Line()
                             functlinObj.type = "Function Line"
                             functlinObj.name = gchild.get("Name")
@@ -1138,7 +532,7 @@ class PeaParser:
                                 functlinObj.ports.append(port)
                             hmi.lines.append(functlinObj)
                         elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                            # Messlinie Objekte hinzufügen
+                            # MeasurementLine Objekte hinzufügen
                             measLinObj = Line()
                             measLinObj.type = "Measurement Line"
                             measLinObj.name = gchild.get("Name")
@@ -1182,27 +576,31 @@ class PeaParser:
                         # HMI Instanz erstellen
                         hmi = HMI()
                         if hminode.get("Name") == "Services":
-                            # set type to service
+                            # Type auf "Service" setzen
                             hmi.type = "Service"
                             for gchild in hminode:
                                 if gchild.tag == f"{NAMESPACE}Attribute":
                                     if gchild.get("Name") == "Width":
-                                        if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                            hmi.width = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                        elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                            hmi.width = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                        v = gchild.findtext(f"{NAMESPACE}Value")
+                                        d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                        if v is not None:
+                                            hmi.width = int(v)
+                                        elif d is not None:
+                                            hmi.width = int(d)
                                     elif gchild.get("Name") == "Height":
-                                        if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                            hmi.height = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                        elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                            hmi.height = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                        v = gchild.findtext(f"{NAMESPACE}Value")
+                                        d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                        if v is not None:
+                                            hmi.height = int(v)
+                                        elif d is not None:
+                                            hmi.height = int(d)
                                     elif gchild.get("Name") == "HierarchyLevel":
                                         if gchild.findtext(f"{NAMESPACE}Value") is not None:
                                             hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
                                         elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
                                             hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
                                 elif gchild.tag == f"{NAMESPACE}InternalElement":
-                                    # add visual object
+                                    # Visual Objekt hinzufügen
                                     visObj = VisualObject()
                                     visObj.name = gchild.get("Name")
                                     visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
@@ -1225,22 +623,26 @@ class PeaParser:
                             for gchild in hminode:
                                 if gchild.tag == f"{NAMESPACE}Attribute":
                                     if gchild.get("Name") == "Width":
-                                        if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                            hmi.width = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                        elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                            hmi.width = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                        v = gchild.findtext(f"{NAMESPACE}Value")
+                                        d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                        if v is not None:
+                                            hmi.width = int(v)
+                                        elif d is not None:
+                                            hmi.width = int(d)
                                     elif gchild.get("Name") == "Height":
-                                        if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                            hmi.height = int(gchild.findtext(f"{NAMESPACE}Value"))
-                                        elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                            hmi.height = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                                        v = gchild.findtext(f"{NAMESPACE}Value")
+                                        d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                                        if v is not None:
+                                            hmi.height = int(v)
+                                        elif d is not None:
+                                            hmi.height = int(d)
                                     elif gchild.get("Name") == "HierarchyLevel":
                                         if gchild.findtext(f"{NAMESPACE}Value") is not None:
                                             hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
                                         elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
                                             hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
                                 elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Sink":
-                                    # add sink objects
+                                    # Sink Objekte hinzufügen
                                     sinkObj = Sink()
                                     sinkObj.name = gchild.get("Name")
                                     # x-Koordinate
@@ -1280,7 +682,7 @@ class PeaParser:
                                         sinkObj.ports.append(port)
                                     hmi.sinks.append(sinkObj)
                                 elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Junction":
-                                    # Topologie-Objekte hinzufügen
+                                    # Topologie Objekte hinzufügen
                                     junc = Junction()
                                     junc.name = gchild.get("Name")
                                     # x-Koordinate
@@ -1315,7 +717,7 @@ class PeaParser:
                                         junc.ports.append(port)
                                     hmi.juncts.append(junc)
                                 elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                                    # Messlinie Objekte hinzufügen
+                                    # MeasurementLine Objekte hinzufügen
                                     measLinObj = Line()
                                     measLinObj.type = "Measurement Line"
                                     measLinObj.name = gchild.get("Name")
@@ -1346,7 +748,7 @@ class PeaParser:
                                         measLinObj.ports.append(port)
                                     hmi.lines.append(measLinObj)
                                 elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/FunctionLine":
-                                    # Funktionslinie Objekte hinzufügen
+                                    # FunctionLine Objekte hinzufügen
                                     functlinObj = Line()
                                     functlinObj.type = "Function Line"
                                     functlinObj.name = gchild.get("Name")
@@ -1495,31 +897,33 @@ class PeaParser:
 
                             mtp.hmis.append(hmi)
             elif child.tag == f"{NAMESPACE}InstanceHierarchy" and child.get("Name") == "Pictures":
-                # parse HMI Information for HC30
+                # HMI Information für HC30 parsen
                 hminode = child.find(f".//*[@RefBaseSystemUnitPath='MTPHMISUCLib/Picture'][@Name='{mtp.name}']")
-                # create hmi
+                # HMI erstellen
                 hmi = HMI()
-                # Typ zu RI setzen because HC30 doesn't support services
+                # Typ zu RI setzen, weil HC30 unterstützt keine Services
                 hmi.type = "RI"
                 for gchild in hminode:
                     if gchild.tag == f"{NAMESPACE}Attribute":
                         if gchild.get("Name") == "Width":
-                            if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                hmi.width = int(gchild.findtext(f"{NAMESPACE}Value"))
-                            elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                hmi.width = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                            v = gchild.findtext(f"{NAMESPACE}Value")
+                            d = gchild.findtext(f"{NAMESPACE}DefaultValue")
+                            if v is not None:
+                                hmi.width = int(v)
+                            elif d is not None:
+                                hmi.width = int(d)
                         elif gchild.get("Name") == "Height":
-                            if int(gchild.findtext(f"{NAMESPACE}Value")) is not None:
-                                hmi.height = int(gchild.findtext(f"{NAMESPACE}Value"))
-                            elif int(gchild.findtext(f"{NAMESPACE}DefaultValue")) is not None:
-                                hmi.height = int(gchild.findtext(f"{NAMESPACE}DefaultValue"))
+                            if v is not None:
+                                hmi.height = int(v)
+                            elif d is not None:
+                                hmi.height = int(d)
                         elif gchild.get("Name") == "HierarchyLevel":
                             if gchild.findtext(f"{NAMESPACE}Value") is not None:
                                 hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
                             elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
                                 hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
                     elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                        # Messlinie Objekte hinzufügen
+                        # MeasurementLine Objekte hinzufügen
                         measLinObj = Line()
                         measLinObj.type = "Measurement Line"
                         measLinObj.name = gchild.get("Name")
@@ -1672,7 +1076,7 @@ class PeaParser:
                             visObj.ports.append(port)
                         hmi.visuals.append(visObj)
                     elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Source":
-                        # add Quelle-Objects
+                        # Source Objekte hinzufügen
                         sourceObj = Source()
                         sourceObj.name = gchild.get("Name")
                         # x-Koordinate
@@ -1804,9 +1208,9 @@ class PeaParser:
 
                 mtp.hmis.append(hmi)
         
-        # get sensors and actuators
+        # Sensoren und Aktoren parsen
         for i in mtp.insts:
-            if not (mtp.hasParameter(i.id) or mtp.hasProcedure(i.id) or mtp.hasService(i.id) or i.name == "MtpInforamtionLabel"):
+            if not (mtp.hasParameter(i.id) or mtp.hasProcedure(i.id) or mtp.hasService(i.id) or i.name == "PeaInformationLabel"):
                 mtp.sensacts.append(i)
 
     def loadWorkbooks(self):
@@ -1815,224 +1219,227 @@ class PeaParser:
             if filepath.exists():
                 self.workbooks[key] = openpyxl.load_workbook(filepath, data_only=True)
             else:
-                print(f"\n  Datei nicht gefunden: {filename}")
-    
+                print(f"\n  File not found: {filename}")
+            
     def parseComponents(self):
         """Komponenten der PEA parsen"""
-        if "komponenten" not in self.workbooks:
+        if "components" not in self.workbooks:
             return
 
-        ws = self.workbooks['komponenten']["Komponenten"]
+        ws = self.workbooks['components'].active
         header = self.getHeaderMap(ws)
-
-        for row in range(2, ws.max_row + 1):
-            tag = self.getCellValue(ws, row, header, 'TAG (Komponente)')
-            komponentenTyp = self.getCellValue(ws, row, header, 'KomponentenTyp')
-            
-            if not tag and not komponentenTyp:
-                continue
-
-            hersteller = self.getCellValue(ws, row, header, 'Hersteller')
-            geraeteTyp_modell = self.getCellValue(ws, row, header, 'Gerätetyp / Modell')
-            artikelNr = self.getCellValue(ws, row, header, 'Artikel-Nr. / Seriennr.')
-            nennspannungEingang = self.getCellValue(ws, row, header, 'SpannungsAngabe Eingang (Wert | Einheit | Phase)')
-            nennspannungAusgang = self.getCellValue(ws, row, header, 'SpannungsAngabe Ausgang (Wert | Einheit | Phase)')
-            nennstrom_leistung = self.getCellValue(ws, row, header, 'Nennstrom / Leistung')
-            sicherungRef = self.getCellValue(ws, row, header, 'Zugehörige Sicherung')
-            relaisRef = self.getCellValue(ws, row, header, 'Zugehöriges Relais')
-            steckplatz_baureihe = self.getCellValue(ws, row, header, 'Steckplatz / Baureihe')
-            bemerkung = self.getCellValue(ws, row, header, 'Bemerkung')
-
-            komponente = self.createComponent(
-                tag=tag, 
-                typ=komponentenTyp, 
-                hersteller=hersteller,
-                geraeteTyp_modell=geraeteTyp_modell, 
-                artikelNr=artikelNr, 
-                nennspannungEingang=nennspannungEingang, 
-                nennspannungAusgang=nennspannungAusgang,
-                nennstrom_leistung=nennstrom_leistung, 
-                sicherungRef=sicherungRef, 
-                relaisRef=relaisRef, 
-                steckplatz_baureihe=steckplatz_baureihe,
-                bemerkung=bemerkung
-            )
-            if komponente:
-                self.pea.addComponent(komponente)
-
-    def parseFieldDevices(self):
-        """Erweiterte Details für die Feldgeräte parsen"""
-        if "feldgeraete" not in self.workbooks:
-            return
-        
-        ws = self.workbooks['feldgeraete']['Feldgeräte']
-        header = self.getHeaderMap(ws)
-        
-        for row in range(2, ws.max_row + 1):
-            tag = self.getCellValue(ws, row, header, 'TAG (PLT)')
-            if not tag:
-                continue
-
-            funktion = self.getCellValue(ws, row, header, 'Funktion')
-            hersteller = self.getCellValue(ws, row, header, 'Hersteller')
-            geraeteTyp = self.getCellValue(ws, row, header, 'Gerätetyp')
-            modell = self.getCellValue(ws, row, header, 'Modell')
-            artikelNr = self.getCellValue(ws, row, header, 'Seriennummer')
-            signalart = self.getCellValue(ws, row, header, 'Signalart (KanalTyp)')
-            messbereich = self.getCellValue(ws, row, header, 'Messbereich')
-            prozessdruck = self.getCellValue(ws, row, header, 'Prozessdruck')
-            prozessanschluss = self.getCellValue(ws, row, header, 'Prozessanschluss')
-            hilfsenergie = self.getCellValue(ws, row, header, 'Hilfsenergie(SpannungsAngabe)')
-            stromaufnahme_leistung = self.getCellValue(ws, row, header, 'Stromaufnahme [A] / Leistung [W]')
-            feinsicherung = self.getCellValue(ws, row, header, 'Feinsicherung')
-
-            komponente = self.pea.getComponent(tag)
-            if komponente and isinstance(komponente, Feldgeraet):
-                komponente.funktion = funktion
-                komponente.hersteller = hersteller or komponente.hersteller
-                komponente.geraeteTyp = geraeteTyp or komponente.geraeteTyp
-                komponente.modell = modell or komponente.modell
-                komponente.artikelNummer = artikelNr or komponente.artikelNummer
-                komponente.signalart = signalart
-                komponente.messbereich = messbereich
-                komponente.prozessdruck = prozessdruck
-                komponente.prozessanschluss = prozessanschluss
-                if hilfsenergie:
-                    komponente.nennspannungEingang = SpannungsAngabe.fromString(hilfsenergie)
-                komponente.stromaufnahme = self.extractRatedCurrentIn(stromaufnahme_leistung) or komponente.stromaufnahme
-                komponente.leistung = self.extractPower(stromaufnahme_leistung) or komponente.leistung
-                komponente.feinsicherung = feinsicherung
-               
-            elif not komponente:
-                feldgeraet = Feldgeraet(
-                    tag=tag,
-                    typ=KomponentenTyp.FELDGERAET,
-                    hersteller=hersteller,
-                    artikelNummer=artikelNr,
-                    geraeteTyp=geraeteTyp,
-                    modell=modell,
-                    funktion=funktion,
-                    signalart=signalart,
-                    messbereich=messbereich,
-                    prozessdruck=prozessdruck,
-                    prozessanschluss=prozessanschluss,
-                    nennspannungEingang=hilfsenergie,
-                    stromaufnahme=self.extractRatedCurrentIn(stromaufnahme_leistung),
-                    leistung=self.extractPower(stromaufnahme_leistung),
-                    feinsicherung=feinsicherung
-                )
-                self.pea.addComponent(feldgeraet)
-
-    def parseBusTerminals(self):
-        """Busklemmen und Kanäle der PEA parsen"""
-        if 'busklemmen' not in self.workbooks:
-            return
-
-        ws = self.workbooks['busklemmen']["Busklemmen_Kanäle"]
-        header = self.getHeaderMap(ws)
-
-        # Dictionary, um Kanäle nach Steckplatz zu gruppieren
-        busklemmenDict = {}
 
         for row in range(2, ws.max_row + 1):
             tag = self.getCellValue(ws, row, header, 'TAG')
-            modell = self.getCellValue(ws, row, header, 'Modell (Busklemme)')           
-            steckplatzStr = self.getCellValue(ws, row, header, 'Steckplatz')      
-            kanalTyp = self.getCellValue(ws, row, header, 'KanalTyp')    
-            protokoll = self.getCellValue(ws, row, header, 'Protokoll')       
-            port = self.getCellValue(ws, row, header, 'Kanal-Nr. / Port')         
-            leiterfarbe = self.getCellValue(ws, row, header, 'Leiterfarbe (Kanal)')      
-            signal = self.getCellValue(ws, row, header, 'Signal / Beschreibung')           
-            zielTag = self.getCellValue(ws, row, header, 'Ziel TAG')         
-            klemme = self.getCellValue(ws, row, header, 'Anschlussklemme')        # Anschlussklemme           
-            funktion = self.getCellValue(ws, row, header, 'Funktion')        
+            componentType = self.getCellValue(ws, row, header, 'Komponententyp')
             
-            if not steckplatzStr or not tag:
+            if not tag and not componentType:
+                continue
+
+            manufacturer = self.getCellValue(ws, row, header, 'Hersteller')
+            deviceType_model = self.getCellValue(ws, row, header, 'Gerätetyp / Modell')
+            articleNr = self.getCellValue(ws, row, header, 'Artikelnummer')
+            inputVoltage = self.getCellValue(ws, row, header, 'Eingangsspannung (Wert | Einheit | Phase)')
+            outputVoltage = self.getCellValue(ws, row, header, 'Ausgangsspannung (Wert | Einheit | Phase)')
+            current_power = self.getCellValue(ws, row, header, 'Nennstrom / Leistung')
+            fuseRef = self.getCellValue(ws, row, header, 'Zugehörige Sicherung')
+            relayRef = self.getCellValue(ws, row, header, 'Zugehöriges Relais')
+            remark = self.getCellValue(ws, row, header, 'Bemerkung')
+
+            component = self.createComponent(
+                tag=tag, 
+                compType=componentType, 
+                manufacturer=manufacturer,
+                deviceType_model=deviceType_model, 
+                articleNr=articleNr, 
+                inputVoltage=inputVoltage, 
+                outputVoltage=outputVoltage,
+                current_power=current_power, 
+                fuseRef=fuseRef, 
+                relayRef=relayRef, 
+                remark=remark
+            )
+            if component:
+                self.pea.addComponent(component)
+
+    def parseFieldDevices(self):
+        """Erweiterte Details für die Feldgeräte parsen"""
+        if "fielddevices" not in self.workbooks:
+            return
+        
+        ws = self.workbooks['fielddevices'].active
+        header = self.getHeaderMap(ws)
+        
+        for row in range(2, ws.max_row + 1):
+            tag = self.getCellValue(ws, row, header, 'TAG')
+            if not tag:
+                continue
+
+            function = self.getCellValue(ws, row, header, 'Funktion')
+            manufacturer = self.getCellValue(ws, row, header, 'Hersteller')
+            deviceType = self.getCellValue(ws, row, header, 'Gerätetyp')
+            model = self.getCellValue(ws, row, header, 'Modell')
+            articleNr = self.getCellValue(ws, row, header, 'Seriennummer')
+            signalType = self.getCellValue(ws, row, header, 'Signalart')
+            measRange = self.getCellValue(ws, row, header, 'Messbereich')
+            procPressure = self.getCellValue(ws, row, header, 'Prozessdruck')
+            procConnection = self.getCellValue(ws, row, header, 'Prozessanschluss')
+            auxPower = self.getCellValue(ws, row, header, 'Hilfsenergie')
+            current_power = self.getCellValue(ws, row, header, 'Stromaufnahme [A] / Leistung [W]')
+            current = self.getCellValue(ws, row, header, 'Feinsicherung / Sicherung')
+
+            comp = self.pea.getComponent(tag)
+            if comp and isinstance(comp, FieldDevice):
+                comp.function = function
+                comp.manufacturer = manufacturer or comp.manufacturer
+                comp.deviceType = deviceType or comp.deviceType
+                comp.model = model or comp.model
+                comp.articleNumber = articleNr or comp.articleNumber
+                comp.signalType = signalType or comp.signalType
+                comp.measRange = measRange
+                comp.procPressure = procPressure
+                comp.procConnection = procConnection
+                comp.inputVoltage = VoltageInfo.fromString(auxPower) or comp.inputVoltage
+                if comp.inputVoltage:
+                    comp.inputVoltage.ratedCurrent = self.extractRatedCurrentIn(current) if current else None
+                comp.currentConsumption = self.extractRatedCurrentIn(current_power) or comp.currentConsumption
+                comp.power = self.extractPower(current_power) or comp.power
+               
+            elif not comp:
+                fielddevice = FieldDevice(
+                    tag=tag,
+                    compType=ComponentType.FELDGERAET,
+                    manufacturer=manufacturer,
+                    articleNumber=articleNr,
+                    deviceType=deviceType,
+                    model=model,
+                    function=function,
+                    signalType=signalType,
+                    measRange=measRange,
+                    procPressure=procPressure,
+                    procConnection=procConnection,
+                    inputVoltage=VoltageInfo.fromString(auxPower) if auxPower else None,
+                    currentConsumption=self.extractRatedCurrentIn(current_power),
+                    power=self.extractPower(current_power),
+                )
+                self.pea.addComponent(fielddevice)
+
+    def parseBusTerminals(self):
+        """Busklemmen und Kanäle der PEA parsen"""
+        if 'busterminals' not in self.workbooks:
+            return
+
+        ws = self.workbooks['busterminals'].active
+        header = self.getHeaderMap(ws)
+
+        # Dictionary, um Kanäle nach Steckplatz zu gruppieren
+        busterminalsDict = {}
+
+        for row in range(2, ws.max_row + 1):
+            tag = self.getCellValue(ws, row, header, 'TAG')
+            model = self.getCellValue(ws, row, header, 'Modell')           
+            slot = self.getCellValue(ws, row, header, 'Steckplatz')      
+            channelType = self.getCellValue(ws, row, header, 'Kanaltyp')    
+            protocol = self.getCellValue(ws, row, header, 'Protokoll')       
+            port = self.getCellValue(ws, row, header, 'Kanal-Nr. / Port')         
+            wireColor = self.getCellValue(ws, row, header, 'Leiterfarbe')      
+            signal = self.getCellValue(ws, row, header, 'Signal / Beschreibung')           
+            targetTag = self.getCellValue(ws, row, header, 'Ziel TAG')         
+            terminal = self.getCellValue(ws, row, header, 'Anschlussklemme')           
+            function = self.getCellValue(ws, row, header, 'Funktion')        
+            
+            if not slot or not tag:
                 continue
             
-            steckplatz = self.extractNumber(steckplatzStr)
+            slot = self.extractNumber(slot)
             
-            if steckplatz not in busklemmenDict:
-                busklemmenDict[steckplatz] = {  
+            if slot not in busterminalsDict:
+                busterminalsDict[slot] = {  
                     'tag': tag,
-                    'modell': modell,
-                    'kanalTyp': kanalTyp, 
-                    'kanaele': []
+                    'model': model,
+                    'channelType': channelType, 
+                    'channels': []
                 }
             
-            kanal = Kanal(
-                bezeichnung=port, 
-                ziel=zielTag, 
-                protokoll=protokoll,
-                leiterfarbe=leiterfarbe,
+            channel = Channel(
+                name=port, 
+                target=targetTag, 
+                protocol=protocol,
+                wireColor=wireColor,
                 signal=signal,
-                klemme=klemme,          # Anschlussklemme
-                funktion=funktion
+                terminal=terminal,          # Anschlussklemme
+                function=function
             )
-            busklemmenDict[steckplatz]['kanaele'].append(kanal)
+            busterminalsDict[slot]['channels'].append(channel)
         
         # Busklemmen-Objekte erstellen und zur PEA hinzufügen
-        for steckplatz, data in sorted(busklemmenDict.items()):
-            kanalTyp = None
-            if data['kanalTyp']:
+        for slot, data in sorted(busterminalsDict.items()):
+            channelType = None
+            if data['channelType']:
                 try:
-                    kanalTyp = KanalTyp[str(data['kanalTyp']).strip()]
+                    channelType = ChannelType[str(data['channelType']).strip()]
                 except (KeyError, ValueError):
-                    kanalTyp = str(self.determineChannelType(data['modell']).value)
+                    channelType = str(self.getChannelType(data['model']))
 
-            busklemme = self.pea.getComponent(data['tag'])
-            if not busklemme:
-                busklemme = Busklemme(
+            busterminal = self.pea.getComponent(data['tag'])
+            if not busterminal:
+                busterminal = BusTerminal(
                     tag=data['tag'], 
-                    typ=KomponentenTyp.BUSKLEMME, 
-                    steckplatz=steckplatz,
-                    modell=data['modell'], 
-                    kanalTyp=kanalTyp, 
-                    kanaele=data['kanaele']
+                    compType=ComponentType.BUSKLEMME, 
+                    slot=slot,
+                    model=data['model'], 
+                    channelType=channelType, 
+                    channels=data['channels']
                 )
-                self.pea.addComponent(busklemme)
+                self.pea.addComponent(busterminal)
             else:
-                busklemme.tag = data['tag'] or busklemme.tag
-                busklemme.typ = KomponentenTyp.BUSKLEMME
-                busklemme.steckplatz = steckplatz or busklemme.steckplatz
-                busklemme.kanalTyp = kanalTyp or busklemme.kanalTyp
-                busklemme.kanaele = data['kanaele']
+                busterminal.tag = data['tag'] or busterminal.tag
+                busterminal.compType = ComponentType.BUSKLEMME
+                busterminal.slot = slot or busterminal.slot
+                busterminal.channelType = channelType or busterminal.channelType
+                busterminal.channels = data['channels']
 
     def parseTerminalPlan(self):
         """Klemmenplan der Pea parsen"""
-        if 'klemmen' not in self.workbooks:
+        if 'terminals' not in self.workbooks:
             return
 
-        ws = self.workbooks['klemmen']['Klemmenplan']
+        ws = self.workbooks['terminals'].active
         header = self.getHeaderMap(ws)
 
         for row in range(2, ws.max_row + 1):
-            nummer = self.getCellValue(ws, row, header, 'Nummer (Klemme)')
-            # gruppe = self.getCellValue(ws, row, header, 'Gruppe')
-            nennspannungEingang = self.getCellValue(ws, row, header, 'Nennspannung (Wert|Einheit|Phase)')
-            leiterfarbeEin = self.getCellValue(ws, row, header, 'Leiterfarbe Eingang')
-            eingang = self.getCellValue(ws, row, header, 'Eingang (Betriebsmittel / Zugang)')
-            leiterfarbeAus = self.getCellValue(ws, row, header, 'Leiterfarbe Ausgang')
-            ausgang = self.getCellValue(ws, row, header, 'Ausgang (Betriebsmittel / Abgang)')
-            # zielTag = self.getCellValue(ws, row, header, 'Ziel-TAG')
-            # bemerkung = self.getCellValue(ws, row, header, 'Bemerkung')
+            number = self.getCellValue(ws, row, header, 'Nummer')
+            group = self.getCellValue(ws, row, header, 'Gruppe')
+            inputVoltage = self.getCellValue(ws, row, header, 'Nennspannung (Wert | Einheit | Phase)')
+            wireColorIn = self.getCellValue(ws, row, header, 'Leiterfarbe Eingang')
+            compIn = self.getCellValue(ws, row, header, 'Eingang (Betriebsmittel / Zugang)')
+            wireColorOut = self.getCellValue(ws, row, header, 'Leiterfarbe Ausgang')
+            compOut = self.getCellValue(ws, row, header, 'Ausgang (Betriebsmittel / Abgang)')
+            # targetTag = self.getCellValue(ws, row, header, 'Ziel-TAG')
+            # remark = self.getCellValue(ws, row, header, 'Bemerkung')
 
-            if not nummer:
+            if not number:
                 continue
 
-            nummer = str(nummer).strip()
-            nennspannungEingang = SpannungsAngabe.fromString(str(nennspannungEingang)) if nennspannungEingang else None
+            number = str(number).strip()
+            inputVoltage = VoltageInfo.fromString(str(inputVoltage)) if inputVoltage else None
 
-            klemme = Klemme(
-                tag=nummer,
-                typ=KomponentenTyp.KLEMME,
-                nennspannungEingang=nennspannungEingang,
-                eingang=eingang,
-                ausgang=ausgang,
-                leiterfarbeEingang=leiterfarbeEin,
-                leiterfarbeAusgang=leiterfarbeAus
+            terminal = Terminal(
+                tag=number,
+                group=group,
+                compType=ComponentType.KLEMME,
+                inputVoltage=inputVoltage,
+                compIn=compIn,
+                compOut=compOut,
+                wireColorIn=wireColorIn,
+                wireColorOut=wireColorOut
             )
-            self.pea.addComponent(klemme)
+            self.pea.addComponent(terminal)
+
+    # def parseDexpi(self):
+    #     tree = parse(self.basepath / TESTDEXPI)
+    #         root = tree.getroot()
+    # ToDo
 
 
     ### Hilfsmethoden für den Parser
@@ -2057,157 +1464,151 @@ class PeaParser:
             return val.strip()
         return val
 
-    def createComponent(self, tag: str, typ: str, hersteller, geraeteTyp_modell, artikelNr, nennspannungEingang, nennspannungAusgang, nennstrom_leistung, sicherungRef, relaisRef, steckplatz_baureihe, bemerkung) -> Optional[Komponente]:
-        """Passende Komponente basierend auf Komponententyp erstellen"""
+    def normalizeText(self, text: str) -> str:
+        """Umlaute für Enum-Key-Vergleich normalisieren"""
+        return (str(text).strip()
+            .upper()
+            .replace("Ä", "AE")
+            .replace("Ö", "OE")
+            .replace("Ü", "UE")
+            .replace("ß", "SS")
+        )
+
+    def createComponent(self, tag: str, compType: str, manufacturer, deviceType_model, articleNr, inputVoltage, outputVoltage, current_power, fuseRef, relayRef, remark) -> Optional[Component]:
+        """Passende Komponente basierend auf ComponentType erstellen"""
         # Nennspannungen und ggf. Nennströme parsen
-        nennspannungEingang = SpannungsAngabe.fromString(nennspannungEingang) if nennspannungEingang else None
-        if nennspannungEingang:
-            nennspannungEingang.nennstrom = self.extractRatedCurrentIn(nennstrom_leistung) if nennstrom_leistung else None
+        inputVoltage = VoltageInfo.fromString(inputVoltage) if inputVoltage else None
+        if inputVoltage:
+            inputVoltage.ratedCurrent = self.extractRatedCurrentIn(current_power) if current_power else None
 
-        nennspannungAusgang = SpannungsAngabe.fromString(nennspannungAusgang) if nennspannungAusgang else None
-        if nennspannungAusgang:
-            nennspannungAusgang.nennstrom = self.extractRatedCurrentOut(nennstrom_leistung) if nennstrom_leistung else None
+        outputVoltage = VoltageInfo.fromString(outputVoltage) if outputVoltage else None
+        if outputVoltage:
+            outputVoltage.ratedCurrent = self.extractRatedCurrentOut(current_power) if current_power else None
 
-        # Komponententyp mit "typ" oder "tag" bestimmen
+        # Komponententyp mit 'compType' bestimmen
         try:
-            typ = KomponentenTyp[typ]
+            typ = ComponentType[self.normalizeText(compType)]
         except (KeyError, ValueError):
-            typ = self.identifyTypeFromTag(tag)
+            print(f"Warning: Unknown Componenttype '{compType}' for TAG '{tag}'")
+            typ = None
 
         # Spezifische Komponente basierend auf Typ erstellen
-        if typ == KomponentenTyp.HAUPTSCHALTER:
-            return Hauptschalter(
+        if typ == ComponentType.HAUPTSCHALTER:
+            return MainSwitch(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr, 
-                nennspannungEingang=nennspannungEingang,
-                modell=self.extractModel(geraeteTyp_modell),
-                polzahl=self.extractNumberOfPoles(bemerkung),
-                schutzart=self.extractIngressProtection(bemerkung))
-        elif typ == KomponentenTyp.SCHUTZSCHALTER:
-            return Schutzschalter(
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr, 
+                inputVoltage=inputVoltage,
+                model=self.extractModel(deviceType_model),
+                poleNumber=self.extractPoleNumber(remark),
+                ipRating=self.extractIpRating(remark))
+        elif typ == ComponentType.SCHUTZSCHALTER:
+            return CircuitBreaker(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                schalterTyp=self.extractDeviceType(geraeteTyp_modell),
-                modell=self.extractModel(geraeteTyp_modell), 
-                nennspannungEingang=nennspannungEingang, 
-                polzahl=self.extractNumberOfPoles(bemerkung)
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                deviceType=self.extractDeviceType(deviceType_model),
+                model=self.extractModel(deviceType_model), 
+                inputVoltage=inputVoltage, 
+                poleNumber=self.extractPoleNumber(remark)
             )
-        elif typ == KomponentenTyp.NETZTEIL:
-            return Netzteil(
+        elif typ == ComponentType.NETZTEIL:
+            return PowerSupply(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                nennspannungEingang=nennspannungEingang, 
-                nennspannungAusgang=nennspannungAusgang
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                inputVoltage=inputVoltage, 
+                outputVoltage=outputVoltage
             )
-        elif typ == KomponentenTyp.BUSKOPPLER:
-            return Buskoppler(
+        elif typ == ComponentType.BUSKOPPLER:
+            return BusCoupler(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                modell=self.extractModel(geraeteTyp_modell), 
-                nennspannungEingang=nennspannungEingang, 
-                nennspannungAusgang=nennspannungAusgang, 
-                ueberlaststrom=self.extractOverloadCurrent(bemerkung),
-                einschaltstrom=self.extractInrushCurrent(bemerkung)
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                model=self.extractModel(deviceType_model), 
+                inputVoltage=inputVoltage, 
+                outputVoltage=outputVoltage, 
+                overloadCurrent=self.extractOverloadCurrent(remark),
+                inrushCurrent=self.extractInrushCurrent(remark)
             )
-        elif typ == KomponentenTyp.BUSKLEMME:
-            return Busklemme(
+        elif typ == ComponentType.BUSKLEMME:
+            return BusTerminal(
                 tag=tag,
-                typ=typ,
-                hersteller=hersteller,
-                modell=self.extractModel(geraeteTyp_modell),
-                nennspannungEingang=nennspannungEingang,
-                steckplatz=self.extractNumber(steckplatz_baureihe),
-                kanalTyp=self.determineChannelType(bemerkung)
+                compType=typ,
+                manufacturer=manufacturer,
+                model=self.extractModel(deviceType_model),
+                inputVoltage=inputVoltage,
+                channelType=self.getChannelType(remark)
             )
-        elif typ == KomponentenTyp.SICHERUNG:
-            return Sicherung(
+        elif typ == ComponentType.SICHERUNG:
+            return Fuse(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr, 
-                relais=relaisRef, 
-                ziel=self.extractDestinationOfFuse(bemerkung),
-                nennspannungEingang=nennspannungEingang
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr, 
+                relay=relayRef, 
+                target=self.extractTargetOfFuse(remark),
+                inputVoltage=inputVoltage
             )
-        elif typ == KomponentenTyp.RELAIS:
-            return Relais(
+        elif typ == ComponentType.RELAIS:
+            return Relay(
                 tag=tag,  
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                nennspannungEingang=nennspannungEingang, 
-                sicherung=sicherungRef, 
-                ziel=self.extractDestinationOfRelay(bemerkung),
-                funktion=bemerkung
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                inputVoltage=inputVoltage, 
+                fuse=fuseRef, 
+                target=self.extractTargetOfRelay(remark),
+                function=remark
             )
-        elif typ == KomponentenTyp.FELDGERAET:
-            return Feldgeraet(
+        elif typ == ComponentType.FELDGERAET:
+            if inputVoltage:
+                inputVoltage.ratedCurrent = None
+            return FieldDevice(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                geraeteTyp=self.extractDeviceType(geraeteTyp_modell),
-                modell=self.extractModel(geraeteTyp_modell),
-                funktion=bemerkung,
-                nennspannungEingang=nennspannungEingang,          # Hilfsenergie
-                stromaufnahme=self.extractRatedCurrentIn(nennstrom_leistung),
-                leistung=self.extractPower(nennstrom_leistung),
-                sicherung=sicherungRef,
-                relais=relaisRef
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                deviceType=self.extractDeviceType(deviceType_model),
+                model=self.extractModel(deviceType_model),
+                function=remark,
+                inputVoltage=inputVoltage,          # Hilfsenergie
+                currentConsumption=self.extractRatedCurrentIn(current_power),
+                power=self.extractPower(current_power),
+                fuse=fuseRef,
+                relay=relayRef
             )
         else:
-            return Komponente(
+            return Component(
                 tag=tag, 
-                typ=typ, 
-                hersteller=hersteller, 
-                artikelNummer=artikelNr,
-                nennspannungEingang=nennspannungEingang
+                compType=typ, 
+                manufacturer=manufacturer, 
+                articleNumber=articleNr,
+                inputVoltage=inputVoltage
             )
 
-    def identifyTypeFromTag(self, tag: str) -> KomponentenTyp:
-        """Typ einer Komponente anhand des TAG-patterns identifizieren"""
-        tag = tag.upper()
-        if tag.startswith("B-0") and len(tag) <= 4:
-            return KomponentenTyp.SCHUTZSCHALTER
-        elif tag.startswith("F"):
-            return KomponentenTyp.SICHERUNG
-        elif tag.startswith("K"):
-            return KomponentenTyp.RELAIS
-        elif tag.startswith("X"):
-            return KomponentenTyp.KLEMME
-        elif tag.startswith("BK"):
-            return KomponentenTyp.BUSKLEMME
-        elif self.pea.name in tag or len(tag) > 6:
-            return KomponentenTyp.FELDGERAET
-        else:
-            return KomponentenTyp.FELDGERAET
-
-    def determineChannelType(self, modell: Optional[str]) -> Optional[KanalTyp]:
-        """KanalTyp aus Modellbezeichnung bestimmen"""
-        if not modell:
+    def getChannelType(self, model: Optional[str]) -> Optional[ChannelType]:
+        """KanalTyp aus Modelbezeichnung bestimmen"""
+        if not model:
             return None
-        modell = str(modell).upper()
+        model = str(model).upper()
         
-        if "EL1" in modell or "DI" in modell:
-            return KanalTyp.DIGITAL_INPUT
-        elif "EL2" in modell or "DO" in modell:
-            return KanalTyp.DIGITAL_OUTPUT
-        elif "EL3" in modell or "AI" in modell:
-            return KanalTyp.ANALOG_INPUT
-        elif "EL4" in modell or "AO" in modell:
-            return KanalTyp.ANALOG_OUTPUT
+        if "EL1" in model or "DI" in model:
+            return ChannelType.DIGITAL_INPUT
+        elif "EL2" in model or "DO" in model:
+            return ChannelType.DIGITAL_OUTPUT
+        elif "EL3" in model or "AI" in model:
+            return ChannelType.ANALOG_INPUT
+        elif "EL4" in model or "AO" in model:
+            return ChannelType.ANALOG_OUTPUT
         return None
 
-    def extractIngressProtection(self, text: Optional[str]) -> Optional[str]:
-        """Schutzart extrahieren (z.B. IP65)"""
+    def extractIpRating(self, text: Optional[str]) -> Optional[str]:
+        """IP-Schutzart extrahieren (z.B. IP65)"""
         if not text:
             return None
         match = re.search(r'IP\d+', str(text), re.IGNORECASE)
@@ -2220,7 +1621,7 @@ class PeaParser:
         match = re.search(r'\d+', text)
         return int(match.group()) if match else None
 
-    def extractNumberOfPoles(self, text: Optional[str]) -> Optional[int]:
+    def extractPoleNumber(self, text: Optional[str]) -> Optional[int]:
         """Polzahl einer Komponente aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
@@ -2248,7 +1649,7 @@ class PeaParser:
         match = re.search(r'Überlaststrom\s+(\d+\s*A)', str(text), re.IGNORECASE)
         return match.group(1) if match else None
 
-    def extractDestinationOfFuse(self, text: Optional[str]) -> Optional[str]:
+    def extractTargetOfFuse(self, text: Optional[str]) -> Optional[str]:
         """Ziel einer Sicherung aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
@@ -2257,7 +1658,7 @@ class PeaParser:
         match = re.search(pattern, str(text), re.IGNORECASE)
         return match.group(1).strip() if match else text.strip()  
 
-    def extractDestinationOfRelay(self, text: Optional[str]) -> Optional[str]:
+    def extractTargetOfRelay(self, text: Optional[str]) -> Optional[str]:
         """Ziel eines Relais aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
@@ -2273,7 +1674,7 @@ class PeaParser:
         return str(text).split("|")[0].strip() if "|" in str(text) else None
 
     def extractModel(self, text: Optional[str]) -> Optional[str]:
-        """Modell einer Komponente aus der Liste aller Komponenten extrahieren"""
+        """Model einer Komponente aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
         if "|" in str(text):
@@ -2282,7 +1683,7 @@ class PeaParser:
         return str(text).strip()
 
     def extractRatedCurrentIn(self, text: Optional[str]) -> Optional[str]:
-        """Eingangsnennstrom einer Komponente aus der Liste aller Komponenten extrahieren"""
+        """Nennstrom am Eingang einer Komponente aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
         if "/" in str(text):
@@ -2294,7 +1695,7 @@ class PeaParser:
         return str(text).strip() if "A" in str(text) else None
 
     def extractRatedCurrentOut(self, text: Optional[str]) -> Optional[str]:
-        """Ausgangsnennstrom einer Komponente aus der Liste aller Komponenten extrahieren"""
+        """Nennstrom am Ausgang einer Komponente aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
         if "/" in str(text):
@@ -2320,19 +1721,26 @@ class PeaParser:
             "name": self.pea.name,
             "url": self.pea.url,
             "namespace": self.pea.ns,
-            "instanzen": [i.toDict() for i in self.pea.insts],
-            "sensorenAktuatoren": [s.toDict() for s in self.pea.sensacts],
-            "prozeduren": [p.toDict() for p in self.pea.procs],
+            "instances": [i.toDict() for i in self.pea.insts],
+            "sensorsActuators": [s.toDict() for s in self.pea.sensacts],
+            "procedures": [p.toDict() for p in self.pea.procs],
             "services": [s.toDict() for s in self.pea.servs],
             "hmis": [h.toDict() for h in self.pea.hmis],
-            "komponenten": [k.toDict() for k in self.pea.comps]
+            "components": [c.toDict() for c in sorted(self.pea.comps, key=lambda comp: (comp.compType.value if comp.compType else "Unknown", comp.tag))]
         }
-        return {"Daten": peaData}
+        return {"data": peaData}
+
+    def getUnit(self, unitNr: int) -> str: 
+        """Einheit zurückgeben, die der Kennung entspricht"""
+        return UNIT_MAP.get(unitNr, f"Unbekannte Einheit ({unitNr})")
 
 
     ### Hilfsmethoden für die Versionsverwaltung
     def getFileHash(self, filename: str) -> str:
         """SHA-256 Hash einer Datei zur Verfolgung von Änderungen berechnen"""
+        if filename in self.fileHashes:
+            return self.fileHashes[filename]
+
         filepath = self.basepath / filename
         if not filepath.exists():
             return ""
@@ -2341,12 +1749,14 @@ class PeaParser:
         with open(filepath, 'rb') as file:
             for chunk in iter(lambda: file.read(4096), b""):
                 hash.update(chunk)
-        return hash.hexdigest()
+        result = hash.hexdigest()
+        self.fileHashes[filename] = result
+        return result
 
     def getChangedFiles(self) -> Dict[str, str]:
-        """Dateien zurückgeben, die sich seit dem letzten Lauf geändert haben"""
+        """Dateien zurückgeben, die sich seit dem letzten Lauf CHANGED haben"""
         changedFiles = {}
-        lastHashes = self.metadata.get("pruefcodes", {})
+        lastHashes = self.metadata.get("checksums", {})
 
         for key, file in self.excelFiles.items():
             currentHash = self.getFileHash(file)
@@ -2354,17 +1764,18 @@ class PeaParser:
                 changedFiles[file] = currentHash
         return changedFiles
 
-    def createVersion(self, releaseType: str = "patch", message: str = ""):
+    def createVersion(self, releaseType: str = "patch", message: str = "", changes: list = None):
         """Eine Version erstellen, falls Änderungen vorliegen"""
         changedFiles = self.getChangedFiles()
 
         if not changedFiles:
-            print(f"\nKeine Änderungen erkannt. Version {self.metadata.get('version', '1.0.0')} ist aktuell.")
+            print(f"\nNo changes detected. The version {self.metadata.get('version', '1.0.0')} is up to date")
             return
 
-        changes = self.trackChanges()
+        if changes is None:
+            changes = self.trackChanges()
 
-        if len(self.history["versionen"]) == 0:
+        if len(self.history["versions"]) == 0:
             newVersion = self.metadata.get("version", "1.0.0")
         else:
             newVersion = self.createNextVersion(releaseType)
@@ -2374,21 +1785,21 @@ class PeaParser:
         # Versionshistorie aktualisieren
         newRelease = {
             "version": newVersion,
-            "aenderungsDatum": date.today().isoformat(),
-            "nachricht": message,
-            "anzahlKomponenten": len(self.pea.comps),
-            "aenderungen": changes,
-            "geaenderteDateien": list(changedFiles.keys())
+            "changeDate": date.today().isoformat(),
+            "message": message,
+            "compCount": len(self.pea.comps),
+            "changes": changes,
+            "changedFiles": list(changedFiles.keys())
         }
-        self.history["versionen"].append(newRelease)
+        self.history["versions"].append(newRelease)
 
         # Metadaten aktualisieren
         self.metadata.update({
             "name": self.pea.name,
             "version": newVersion,
-            "aenderungsDatum": date.today().isoformat(),
-            "pruefcodes": {f: self.getFileHash(f) for _, f in self.excelFiles.items()},
-            "anzahlVersionen": len(self.history["versionen"])
+            "changeDate": date.today().isoformat(),
+            "checksums": {f: self.getFileHash(f) for _, f in self.excelFiles.items()},
+            "versionsCount": len(self.history["versions"])
         })
 
         self.saveMetadata()
@@ -2399,23 +1810,23 @@ class PeaParser:
         actual = self.metadata.get("version", "1.0.0")
         major, minor, patch = map(int, actual.split('.'))
         
-        if releaseType == "major":          ### Große Umbauten
+        if releaseType == "major":              ### Große Umbauten
             return f"{major + 1}.0.0"
-        elif releaseType == "minor":            ### Neue Komponenten hinzugefügt/gelöscht
+        elif releaseType == "minor":            ### Komponenten hinzugefügt/gelöscht
             return f"{major}.{minor + 1}.0"
         elif releaseType == "patch":            ### Kleine Korrekturen
             return f"{major}.{minor}.{patch + 1}"
         else:
-            raise ValueError(f"Unbekannter Änderungstyp: {releaseType}")
+            raise ValueError(f"Unknown change type: {releaseType}")
 
     def loadMetadata(self) -> dict:
-        """Metadata über die aktuelle Version der PEA laden"""
+        """Metadaten über die aktuelle Version der PEA laden"""
         defaults = {
                 "name": "",
                 "version": "1.0.0",
-                "aenderungsDatum": date.today().isoformat(),
-                "anzahlVersionen": 0,
-                "pruefcodes": {}
+                "changeDate": date.today().isoformat(),
+                "versionsCount": 0,
+                "checksums": {}
             }
 
         if not self.metadataFile.exists():
@@ -2425,7 +1836,7 @@ class PeaParser:
             with open(self.metadataFile, 'r', encoding='utf-8') as f:
                 return json.load(f)
         except Exception:
-            print(f"\nWarnung: {self.metadataFile.name} beschädigt. Erstelle neue Metadaten.")
+            print(f"\nWarning: {self.metadataFile.name} is damaged. Creating new metadata...")
             return defaults
     
     def saveMetadata(self):
@@ -2440,7 +1851,7 @@ class PeaParser:
                 return json.load(f)
 
         return {
-            "versionen": [],
+            "versions": [],
         }
 
     def saveHistory(self):
@@ -2451,7 +1862,7 @@ class PeaParser:
     def hasChanges(self) -> bool:
         currentHashes = {f: self.getFileHash(f) for f in self.excelFiles.values()}
 
-        lastHashes = self.metadata.get("pruefcodes", {})
+        lastHashes = self.metadata.get("checksums", {})
         return currentHashes != lastHashes
 
     def trackChanges(self):
@@ -2461,14 +1872,14 @@ class PeaParser:
         lastFile = self.peaDir / f"pea_v{lastVersion}.json"
 
         if not lastFile.exists():
-            return ["Initialer Import (Keine Änderungen)"]
+            return ["Initial Import (No changes)"]
         try:
             with open(lastFile, 'r', encoding='utf-8') as f:
                 oldData = json.load(f)
                 # Map: Tag -> Komponenten-Dict erstellen
-                oldCompMap = {comp['tag']: comp for comp in oldData.get('Daten', {}).get('komponenten', [])}
+                oldCompMap = {comp['tag']: comp for comp in oldData.get('data', {}).get('components', [])}
         except Exception as e:
-            return [f"Fehler beim Laden der letzten Version: {e}"]
+            return [f"Error loading the latest version: {e}"]
 
         currentTags = set()
         for comp in self.pea.comps:
@@ -2476,123 +1887,122 @@ class PeaParser:
             currentTags.add(tag)
             currentDict = comp.toDict()
 
+            ### Die Komponente ist neu, wenn ihr TAG nicht im alten Komponenten-Dictionary enthalten ist
             if tag not in oldCompMap:
-                changes.append(f"NEU: Komponente {tag} ({comp.typ.value})")
-            else:       ### Vergleich der Attribute
+                changes.append(f"NEW: Component {tag} ({comp.compType.value if comp.compType else "Unknown"})")
+            ### Vergleich der Attribute, wenn die Komponente schon im alten Komponenten-Dictionary enthalten war
+            else:       
                 oldComp = oldCompMap[tag]
                 for key, value in currentDict.items():
                     if key not in oldComp:
                         continue
-                    ### Kanaele auf Kanalebene vergleichen
-                    if key == "kanaele" and isinstance(value, list) and isinstance(oldComp[key], list):
-                        oldChannelMap = {k.get('bezeichnung'): k for k in oldComp[key] if k.get('bezeichnung')}
+
+                    ### Kanäle auf Kanalebene vergleichen
+                    if key == "channels" and isinstance(value, list) and isinstance(oldComp[key], list):
+                        oldChannelMap = {k.get('name'): k for k in oldComp[key] if k.get('name')}
                         fallBackMap = {i: k for i, k in enumerate(oldComp[key])}
                         currentKeys = set()
-                        for idx, kanal in enumerate(value):
-                            bez = kanal.get('bezeichnung')
-                            currentKey = bez if bez is not None else idx
-                            currentKeys.add(currentKey)
-                            oldChannel = oldChannelMap.get(bez) if bez is not None else fallBackMap.get(idx)
-                            if oldChannel is None:
-                                changes.append(f"NEU: {tag} - Kanal '{bez or idx + 1}'")
-                                continue
-                            for k, val in kanal.items():
-                                if k in oldChannel and str(val).strip() != str(oldChannel[k]).strip():
-                                    changes.append(f"GEÄNDERT: {tag} - Kanal '{bez or idx + 1}' - {k}: '{oldChannel[k]}' -> '{val}'")
 
-                        for bez in oldChannelMap:
-                            if bez not in currentKeys:
-                                changes.append(f"GELÖSCHT: {tag} - Kanal '{bez}'")
+                        for idx, channel in enumerate(value):
+                            name = channel.get('name')
+                            currentKey = name if name is not None else idx
+                            currentKeys.add(currentKey)
+                            oldChannel = oldChannelMap.get(name) if name is not None else fallBackMap.get(idx)
+                            if oldChannel is None:
+                                changes.append(f"NEW: {tag} - Channel '{name or idx + 1}'")
+                                continue
+                            for k, val in channel.items():
+                                if k in oldChannel and str(val).strip() != str(oldChannel[k]).strip():
+                                    changes.append(f"CHANGED: {tag} - Channel '{name or idx + 1}' - {k}: '{oldChannel[k]}' -> '{val}'")
+
+                        for name in oldChannelMap:
+                            if name not in currentKeys:
+                                changes.append(f"DELETED: {tag} - Channel '{name}'")
                         
                     elif str(value).strip() != str(oldComp[key]).strip():
-                        changes.append(f"GEÄNDERT: {tag} - {key}: '{oldComp[key]}' -> '{value}'")
+                        changes.append(f"CHANGED: {tag} - {key}: '{oldComp[key]}' -> '{value}'")
 
         # Gelöschte Komponenten finden
         deletedTags = set(oldCompMap.keys()) - currentTags
         if deletedTags:
-            changes.extend([f"GELÖSCHT: Komponente {tag} ({oldCompMap[tag].get('typ', '?')})" for tag in deletedTags])
-
+            changes.extend([f"DELETED: Component {tag} ({oldCompMap[tag].get('compType', '?')})" for tag in deletedTags])
         return changes
 
     def exportData(self, destinationDir: Path, version: str):
         """Extrahierte Daten in JSON- und AASX-Format exportieren"""
         # JSON-Snapshot für Versionierung und Änderungs-Tracking
-        jsonPath = destinationDir / f"pea_v{version}.json"
-        with open(jsonPath, 'w', encoding='utf-8') as file:
+        json_path = destinationDir / f"pea_v{version}.json"
+        with open(json_path, 'w', encoding='utf-8') as file:
             json.dump(self.toDict(), file, indent=2, ensure_ascii=False, default=str)
-        print(f"JSON exportiert: {jsonPath}")
+        print(f"JSON file exported: {json_path}")
 
         # AASX für den AAS Manager
-        aasxPath = destinationDir / f"pea_v{version}.aasx"
-        AasExporter(self.pea).export(aasxPath)
-        print(f"AASX exportiert: {aasxPath}")
+        aasx_path = destinationDir / f"pea_v{version}.aasx"
+        mtp_path = self.basepath / TESTMTP                
+        AasExporter(self.pea).export(aasx_path, mtp_path=mtp_path if mtp_path.exists() else None)
+        print(f"AASX file exported: {aasx_path}")
 
     def printVersionHistory(self):
         """Zusammenfassung der Versionshistorie ausgeben"""
-        if not self.history["versionen"]:
-            print("\nKeine Versionshistorie vorhanden.")
+        if not self.history["versions"]:
+            print("\nNo version history available")
             return
 
-        print(f"\n{'='*LINE_WIDTH}")
-        print(f"{'VERSION':<7} | {'DATUM':^10} | {'KOMPONENTE':<10} | {'ÄNDERUNGEN'}")
-        print(f"{'-'*LINE_WIDTH}")
+        print(f"\n{'='*TERMINAL_WIDTH}")
+        print(f"{'VERSION':<7} | {'DATE':^10} | {'COMPONENTS':<10} | {'CHANGES'}")
+        print(f"{'-'*TERMINAL_WIDTH}")
 
-        versionen = sorted(self.history["versionen"], key=lambda x: x.get("aenderungsDatum", ""), reverse=True)
+        versions = sorted(self.history["versions"], key=lambda x: x.get("changeDate", ""), reverse=True)
 
-        for v in versionen:
-            if v is None:
+        for vers in versions:
+            if vers is None:
                 continue
 
-            datum = v.get("aenderungsDatum", "Unbekannt")            
-            version = v.get("version", "?.?.?")
-            anzahl = v.get("anzahlKomponenten", 0)
-            nachricht = v.get("nachricht", "")
+            date = vers.get("changeDate", "Unknown")            
+            version = vers.get("version", "?.?.?")
+            count = vers.get("compCount", 0)
+            message = vers.get("message", "")
             
-            print(f"{version:^7} | {datum:<10} | {anzahl:^10} | {nachricht}")
+            print(f"{version:^7} | {date:<10} | {count:^10} | {message}")
             
             # Falls spezifische Änderungen gelistet sind, diese eingerückt anzeigen
-            aenderungen = v.get("aenderungen")
-            if aenderungen:
-                for change in v.get("aenderungen", []):
+            changes = vers.get("changes")
+            if changes:
+                for change in vers.get("changes", []):
                     print(f"{' ':<35} - {change}")
             else:
-                print(f"{' ':<35} - Keine detaillierten Änderungen erkannt.")
+                print(f"{' ':<35} - No specific changes detected")
 
-        print(f"{'='*LINE_WIDTH}\n")
+        print(f"{'='*TERMINAL_WIDTH}\n")
     
-    def getUnit(self, unitNr: int) -> str: 
-        """Einheit zurückgeben, die der Kennung entspricht"""
-        return UNIT_MAP.get(unitNr, f"Unbekannte Einheit ({unitNr})")
-
 
 ### Hauptmethode
 if __name__ == "__main__":
     parser = PeaParser(TESTPATH)
     PEA = parser.parse()
     
-    print(f"\n{'='*LINE_WIDTH}")
-    print(f"Analyse der PEA: {PEA.name}")
-    print(f"{'='*LINE_WIDTH}")
+    print(f"\n{'='*TERMINAL_WIDTH}")
+    print(f"Analysis of the PEA: {PEA.name}")
+    print(f"{'='*TERMINAL_WIDTH}")
 
     if parser.hasChanges():
         changes = parser.trackChanges()
         msg = "; ".join(changes)
         
         changeText = "".join(changes)
-        if changeText.count("NEU:") > 10 or changeText.count("GELÖSCHT:") > 10:
+        if changeText.count("NEW:") > 10 or changeText.count("DELETED:") > 10:
             releaseType = "major"
-        elif "NEU:" in changeText or "GELÖSCHT:" in changeText:
+        elif "NEW:" in changeText or "DELETED:" in changeText:
             releaseType = "minor"
         else:
             releaseType = "patch"
             
         parser.createVersion(
             releaseType=releaseType,
-            message=f"{msg}" if not parser.history["versionen"] else f"Änderungen in: {', '.join(parser.getChangedFiles().keys())}"
+            message=msg if not parser.history["versions"] else f"Changes in: {', '.join(parser.getChangedFiles().keys())}",
+            changes=changes
         )
     else:
-        print("Keine Änderungen erkannt. Version ist aktuell.")
+        print("No changes detected. The version is up to date")
 
     parser.printVersionHistory()
-    
-    

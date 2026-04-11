@@ -16,6 +16,7 @@ class Instance:
         self.default = None # Standardwert der Instanz
         self.unit = None # Einheit der Instanz
         self.unitval: int = None # Numerische Kennung der Einheit der Instanz
+        self.myType: str = "" # MTP-Klasse aus dem AML-Pfad
         self.paramElem = {'WQC': {'Type': 'BYTE', 'ID': None, 'Default': None},
                           'OSLevel': {'Type': 'BYTE', 'ID': None, 'Default': None},
                           'CommandInfo': {'Type': 'DWORD', 'ID': None, 'Default': None},
@@ -118,6 +119,7 @@ class Instance:
             "default": self.default,
             "unit": self.unit,
             "unitval": self.unitval,
+            "type": self.myType,
             "paramElem": self.paramElem
         }
 
@@ -216,7 +218,7 @@ class VisualObject:
         return {
             "name": self.name,
             "refID": self.refId,
-            "refInstance": self.refInst,
+            "refInstance": self.refInst.toDict() if self.refInst else None,
             "width": self.width,
             "height": self.height,
             "x": self.x,
@@ -286,11 +288,11 @@ class Sink:
 
 class Pipe:
     def __init__(self):
-        self.name:str = "" # Name der Pipe
-        self.direct:bool = False # ob die Pipe ausgerichtet ist oder nicht
-        self.ep:str = "" # Edge-Pfad der Pipe
-        self.zindex:int = 0 # the z Index der Pipe
-        self.ports:list[Port] = [] # Liste aller Ports der Pipe
+        self.name:str = "" # Name der Rohrleitung
+        self.direct:bool = False # ob die Rohrleitung ausgerichtet ist oder nicht
+        self.ep:str = "" # Edge-Pfad der Rohrleitung
+        self.zindex:int = 0 # the z Index der Rohrleitung
+        self.ports:list[Port] = [] # Liste aller Ports der Rohrleitung
         
     def toDict(self) -> Dict[str, Any]:
         return {
@@ -303,7 +305,7 @@ class Pipe:
 
 class Line:
     def __init__(self):
-        self.type:str = "" # Typ der Linie, entweder Funktion oder Messung
+        self.type:str = "" # Typ der Linie, entweder function oder Messung
         self.name:str = "" # Name der Linie
         self.ep:str = "" # Edge-Pfad der Linie
         self.zindex:int = 0 # z Index der Linie
@@ -313,7 +315,7 @@ class Line:
         return {
             "type": self.type,
             "name": self.name,
-            "edege path": self.ep,
+            "edge path": self.ep,
             "zIndex": self.zindex,
             "ports": [p.toDict() for p in self.ports]
         }
@@ -329,7 +331,7 @@ class HMI:
         self.srcs:list[Source] = [] # Liste aller Quelle Objekte der HMI Instanz
         self.sinks:list[Sink] = [] # Liste aller Senke-Objekte der HMI Instanz
         self.pipes:list[Pipe] = [] # Liste aller Pipe der HMI Instanz
-        self.lines:list[Line] = [] # Liste aller Funktionlinien der HMI Instanz
+        self.lines:list[Line] = [] # Liste aller functionlinien der HMI Instanz
         self.links:list[tuple[str,str]] = [] # Liste interner Verknüpfungen, bestehend aus den refIDs beider Verbindungsseiten
 
     def toDict(self) -> Dict[str, Any]:
@@ -349,19 +351,19 @@ class HMI:
 
 
 ### Enum-Sets und Klassen für die Echtzeitsdaten
-class KomponentenTyp(Enum):
-    """Enum für die Komponententypen der PEA"""
-    HAUPTSCHALTER = "Hauptschalter"
-    SCHUTZSCHALTER = "Schutzschalter"
-    SICHERUNG = "Sicherung"
-    RELAIS = "Relais"
-    NETZTEIL = "Netzteil"
-    BUSKOPPLER = "Buskoppler"
-    BUSKLEMME = "Busklemme"
-    FELDGERAET = "Feldgeraet"
-    KLEMME = "Klemme"
+class ComponentType(Enum):
+    """Enum für die ComponentTypeen der PEA"""
+    HAUPTSCHALTER = "MainSwitch"
+    SCHUTZSCHALTER = "CircuitBreaker"
+    SICHERUNG = "Fuse"
+    RELAIS = "Relay"
+    NETZTEIL = "PowerSupply"
+    BUSKOPPLER = "BusCoupler"
+    BUSKLEMME = "BusTerminal"
+    FELDGERAET = "FieldDevice"
+    KLEMME = "Terminal"
 
-class KanalTyp(Enum):
+class ChannelType(Enum):
     """Enum für die Kanaltypen einer Busklemme"""
     ANALOG_INPUT = "Analog Input"
     ANALOG_OUTPUT = "Analog Output"
@@ -369,182 +371,185 @@ class KanalTyp(Enum):
     DIGITAL_OUTPUT = "Digital Output"
 
 @dataclass
-class SpannungsAngabe:
-    """Spannungsangabe mit Wert, Einheit, Phase und optionalem Nennstrom"""
-    wert: int
-    einheit: str = ""       # z.B. "V AC" oder "V DC"
-    phase: Optional[str] = None     # z.B. "L1", "L1/L2/L3", "-"
-    nennstrom: Optional[str] = None
+class VoltageInfo:
+    """VoltageInfo mit Wert, Einheit, Phase und optionalem Nennstrom"""
+    value: int # Wert der Spannung
+    unit: str = "" # Einheit z.B. "V AC" oder "V DC"
+    phase: Optional[str] = None # Phase z.B. "L1", "L1/L2/L3", "-"
+    ratedCurrent: Optional[str] = None # Nennstrom
     
     def __str__(self):
-        base = f"{self.wert} {self.einheit}"
+        base = f"{self.value} {self.unit}"
         if self.phase and self.phase != "-":
             base += f" | {self.phase}"
-        if self.nennstrom:
-            base += f" / {self.nennstrom}"
+        if self.ratedCurrent:
+            base += f" / {self.ratedCurrent}"
         return base
 
     @staticmethod
-    def fromString(text: str) -> Optional['SpannungsAngabe']:
-        """Spannungsangabe aus einem Text wie '230 | V AC | L1' parsen"""
+    def fromString(text: str) -> Optional['VoltageInfo']:
+        """VoltageInfo aus einem Text wie '230 | V AC | L1' parsen"""
         if not text or text == "-":
             return None
         parts = [part.strip() for part in str(text).split("|")]
         if len(parts) >= 2:
             try:
-                wert = int(parts[0])
-                einheit = parts[1]
+                value = int(parts[0])
+                unit = parts[1]
                 phase = parts[2] if len(parts) > 2 else None
-                return SpannungsAngabe(wert=wert, einheit=einheit, phase=phase)
+                return VoltageInfo(value=value, unit=unit, phase=phase)
             except (ValueError, IndexError):
                 return None
         return None
 
 @dataclass
-class Kanal:
+class Channel:
     """Klasse für einen Kanal"""
-    bezeichnung: Optional[str] = None       # Klemmen-Nr./Port
-    ziel: Optional[str] = None              # TAG des verbundenen Geräts
-    protokoll: Optional[str] = None
-    leiterfarbe: Optional[str] = None
-    signal: Optional[str] = None
-    klemme: Optional[str] = None            # Anschlussklemme
-    funktion: Optional[str] = None
+    name: Optional[str] = None # Klemmen-Nr./Port
+    target: Optional[str] = None # TAG des verbundenen Geräts
+    protocol: Optional[str] = None # Protokoll
+    wireColor: Optional[str] = None # Leiterfarbe des Kanals
+    signal: Optional[str] = None # Signal
+    terminal: Optional[str] = None # Anschlussklemme
+    function: Optional[str] = None # Funktion
 
     def toDict(self) -> Dict[str, Any]:
         return {
-            'bezeichnung': self.bezeichnung,
-            'ziel': self.ziel,
-            'protokoll': self.protokoll,
-            'leiterfarbe': self.leiterfarbe,
+            'name': self.name,
+            'target': self.target,
+            'protocol': self.protocol,
+            'wireColor': self.wireColor,
             'signal': self.signal,
-            'klemme': self.klemme,
-            'funktion': self.funktion
+            'terminal': self.terminal,
+            'function': self.function
         }
 
 @dataclass
-class Komponente:
+class Component:
     """Basisklasse für alle Komponenten der PEA"""
-    tag: str        # Betriebsmittelkennzeichen
-    typ: KomponentenTyp
-    hersteller: Optional[str] = None
-    artikelNummer: Optional[str] = None
-    nennspannungEingang: Optional[SpannungsAngabe] = None      # Hilfsenergie (Feldgeräte) oder Nennspannung (andere Komponenten)
+    tag: str # Betriebsmittelkennzeichen der Komponente
+    compType: ComponentType = None # KomponentenTyp
+    manufacturer: Optional[str] = None # Hersteller
+    articleNumber: Optional[str] = None # Artikelnummer
+    inputVoltage: Optional[VoltageInfo] = None # Hilfsenergie (Feldgeräte) oder Eingangsspannung (andere Komponenten)
 
     def __str__(self):
-        return f"{self.tag} ({self.hersteller})" if self.hersteller else f"{self.tag}"
+        return f"{self.tag} ({self.manufacturer})" if self.manufacturer else f"{self.tag}"
 
     def toDict(self) -> Dict[str, Any]:
         d = vars(self).copy()
         for key, val in d.items():
             if isinstance(val, Enum):
                 d[key] = val.value
-            elif isinstance(val, SpannungsAngabe):
+            elif isinstance(val, VoltageInfo):
                 d[key] = str(val)
         
-        if 'kanaele' in d and isinstance(d['kanaele'], list):
-            d['kanaele'] = [k.toDict() for k in d['kanaele']]
+        if 'channels' in d and isinstance(d['channels'], list):
+            d['channels'] = [k.toDict() for k in d['channels']]
         return d
     
 @dataclass
-class Hauptschalter(Komponente):
+class MainSwitch(Component):
     """Klasse für eineb Hauptschalter"""
-    modell: Optional[str] = None
-    polzahl: Optional[int] = None
-    schutzart: Optional[str] = None
+    model: Optional[str] = None # Modell des Hauptschalters
+    poleNumber: Optional[int] = None # Polzahl
+    ipRating: Optional[str] = None # Schutzart (Ingress Protection, IP)
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.HAUPTSCHALTER
+        self.compType = ComponentType.HAUPTSCHALTER
 
 @dataclass
-class Schutzschalter(Komponente):
+class CircuitBreaker(Component):
     """Klasse für einen Schutzschalter"""
-    modell: Optional[str] = None
-    schalterTyp: Optional[str] = None
-    polzahl: Optional[int] = None
+    model: Optional[str] = None # Modell des Schutzschalters
+    deviceType: Optional[str] = None # Schaltertyp
+    poleNumber: Optional[int] = None # Polzahl
     
     def __post_init__(self):
-        self.typ = KomponentenTyp.SCHUTZSCHALTER
+        self.compType = ComponentType.SCHUTZSCHALTER
 
 @dataclass
-class Sicherung(Komponente):
+class Fuse(Component):
     """Klasse für eine Sicherung"""
-    relais: Optional[str] = None        # TAG des zugehörigen Relais
-    ziel: Optional[str] = None        # Wohin die Sicherung führt
+    # ratedCurrent: Optional[int] = None # Nennstromstärke in A
+    relay: Optional[str] = None # TAG des zugehörigen Relais
+    target: Optional[str] = None # Wohin die Sicherung führt
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.SICHERUNG
+        self.compType = ComponentType.SICHERUNG
+
+    # def __str__(self):
+    #     return f"{self.tag} ({self.ratedCurrent}A)" if self.ratedCurrent else f"self.ratedCurrent"
 
 @dataclass
-class Relais(Komponente):
+class Relay(Component):
     """Klasse für ein Relais"""
-    funktion: Optional[str] = None
-    sicherung: Optional[str] = None     # TAG der zugehörigen Sicherung
-    ziel: Optional[str] = None      # Zu schaltendes Betriebsmittel
+    function: Optional[str] = None # Funktion des Relais
+    fuse: Optional[str] = None # TAG der zugehörigen Sicherung
+    target: Optional[str] = None # Zu schaltendes Betriebsmittel
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.RELAIS
+        self.compType = ComponentType.RELAIS
 
 @dataclass
-class Netzteil(Komponente):
+class PowerSupply(Component):
     """Klasse für ein Netzteil"""
-    nennspannungAusgang: Optional[SpannungsAngabe] = None
+    outputVoltage: Optional[VoltageInfo] = None # Ausgangsspannung des Netzteils
     
     def __post_init__(self):
-        self.typ = KomponentenTyp.NETZTEIL
+        self.compType = ComponentType.NETZTEIL
 
 @dataclass
-class Buskoppler(Komponente):
+class BusCoupler(Component):
     """Klasse für einen Buskoppler"""
-    modell: Optional[str] = None
-    nennspannungAusgang: Optional[SpannungsAngabe] = None
-    einschaltstrom: Optional[str] = None
-    ueberlaststrom: Optional[str] = None
+    model: Optional[str] = None # Modell des Buskopplers
+    outputVoltage: Optional[VoltageInfo] = None # Ausgangsspannung
+    inrushCurrent: Optional[str] = None # Einschaltstrom
+    overloadCurrent: Optional[str] = None # Ueberlaststrom
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.BUSKOPPLER
+        self.compType = ComponentType.BUSKOPPLER
 
 @dataclass
-class Busklemme(Komponente):
+class BusTerminal(Component):
     """Klasse für eine Busklemme"""
-    modell: Optional[str] = None
-    steckplatz: int = 0
-    kanalTyp: Optional[KanalTyp] = None
-    kanaele: List[Kanal] = field(default_factory=list)
+    model: Optional[str] = None # Modell der Busklemme
+    slot: int = 0 # Steckplatz
+    channelType: Optional[ChannelType] = None # KanalTyp
+    channels: List[Channel] = field(default_factory=list) # Kanäle der Busklemme
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.BUSKLEMME
+        self.compType = ComponentType.BUSKLEMME
 
 @dataclass
-class Feldgeraet(Komponente):
+class FieldDevice(Component):
     """Klasse für ein Feldgerät (Sensoren, Aktoren, Motoren, usw.)"""
-    funktion: Optional[str] =  None         # Funktion des Feldgeräts
-    geraeteTyp: Optional[str] = None
-    modell: Optional[str] = None
-    signalart: Optional[str] = None
-    messbereich: Optional[str] = None
-    prozessdruck: Optional[str] = None
-    prozessanschluss: Optional[str] = None
-    stromaufnahme: Optional[str] = None     # Stromaufnahme in A
-    leistung: Optional[str] = None          # Leistung in W
-    feinsicherung: Optional[str] = None     # Feinsicherung
-    sicherung: Optional[str] = None         # Zugehörige Sicherung
-    relais: Optional[str] = None            # Zugehöriges Relais
+    function: Optional[str] =  None # Funktion des Feldgeräts
+    deviceType: Optional[str] = None # Geraetetyp
+    model: Optional[str] = None # Modell
+    signalType: Optional[str] = None # Signalart
+    measRange: Optional[str] = None # Messbereich
+    procPressure: Optional[str] = None # Prozessdruck
+    procConnection: Optional[str] = None # Prozessanschluss
+    currentConsumption: Optional[str] = None # Stromaufnahme in A
+    power: Optional[str] = None # Leistung in W
+    fuse: Optional[str] = None # Zugehörige Sicherung
+    relay: Optional[str] = None # Zugehöriges Relais
     
     def __post_init__(self):
-        if self.typ != KomponentenTyp.FELDGERAET:
-            self.typ = KomponentenTyp.FELDGERAET
+        self.compType = ComponentType.FELDGERAET
 
 @dataclass
-class Klemme(Komponente):
+class Terminal(Component):
     """Klasse für eine Klemme"""
-    eingang: str = ""       # Betriebsmittel/Zugang
-    ausgang: str = ""       # Betriebsmittel/Abgang
-    leiterfarbeEingang: Optional[str] = None        # Leiterfarbe der Zuleitung
-    leiterfarbeAusgang: Optional[str] = None        # Leiterfarbe der Ableitung
+    group: str = "" # Gruppe der Klemme
+    compIn: str = "" # Betriebsmittel/Zugang
+    compOut: str = "" # Betriebsmittel/Abgang
+    wireColorIn: Optional[str] = None # Leiterfarbe der Zuleitung
+    wireColorOut: Optional[str] = None # Leiterfarbe der Ableitung
 
     def __post_init__(self):
-        self.typ = KomponentenTyp.KLEMME
+        self.compType = ComponentType.KLEMME
 
 
 @dataclass
@@ -559,13 +564,13 @@ class Pea:
     ns: str = "" # Namespace des OPC UA Servers
     nsid: Optional[int] = None # Index der OPC Namespace
     hmis: List[HMI] = field(default_factory=list) # Liste aller HMIs der PEA
-    comps: List[Komponente] = field(default_factory=list) # Liste aller Komponenten der PEA
+    comps: List[Component] = field(default_factory=list) # Liste aller Komponenten der PEA
 
     def __str__(self):
         """Beschreibung der modularen Anlage (PEA)"""
         descr = f"{self.name}"
         if len(self.comps) > 0:
-            counts = Counter(k.typ for k in self.comps)
+            counts = Counter(comp.compType for comp in self.comps)
             descr += f"\n   Komponenten: {len(self.comps)} " + "".join([f"\n       - {typ.value}: {count}" for typ, count in sorted(counts.items(), key=lambda x: str(x[0]))])
         if len(self.insts) > 0:
             descr += f"\n\n   Instanzen: {len(self.insts)}" + "".join([f"\n     - {i.name}" for i in self.insts])
@@ -649,20 +654,22 @@ class Pea:
                 return i
         return None 
 
-    def addComponent(self, komponente: Komponente):
+    def addComponent(self, comp: Component):
         """Einfügen einer Komponente zur PEA"""
-        existing = self.getComponent(komponente.tag)
+        existing = self.getComponent(comp.tag)
         if existing:
-            for key, value in vars(komponente).items():
+            for key, value in vars(comp).items():
+                if key == 'compType':
+                    continue
                 if value is not None and value != []:
                     setattr(existing, key, value)
         else:
-            self.comps.append(komponente)
+            self.comps.append(comp)
 
-    def getComponent(self, tag: str) -> Optional[Komponente]:
+    def getComponent(self, tag: str) -> Optional[Component]:
         """Eine Komponente anhand des TAGs suchen"""
-        return next((komponente for komponente in self.comps if komponente.tag == tag), None)
+        return next((comp for comp in self.comps if comp.tag == tag), None)
 
-    def getComponentsByType(self, typ: KomponentenTyp) -> List[Komponente]:
+    def getComponentsByType(self, t: ComponentType) -> List[Component]:
         """Filtern der Komponenten nach Typ"""
-        return list(filter(lambda k: k.typ == typ, self.comps))
+        return list(filter(lambda comp: comp.compType == t, self.comps))
