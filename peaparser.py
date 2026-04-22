@@ -54,29 +54,23 @@ def normalizeTag(text: str) -> str:
     """TAG für Matching normalisieren: Leerzeichen, Bindestriche, Unterstriche entfernen, Kleinbuchstaben"""
     return text.replace(" ", "").replace("-", "").replace("_", "").lower()
 
-def applyDexpiToPea(result: Dexpi, pea) -> None:
+def applyDexpiToPea(dexpi: Dexpi, pea) -> None:
     """
-    Verknüpft DEXPI-Messkreise und Equipment mit bestehenden PEA-Objekten.
-    Wird aus PeaParser.processDexpi() aufgerufen.
+    Verknüpft DEXPI-Messkreise (ILF) und Equipment mit bestehenden PEA-Objekten.
 
     Matching-Strategie:
-        1. Feldgeräte: TAG normalisiert (Leerzeichen/Bindestriche entfernt,
-           Kleinbuchstaben) mit ILF.tag abgleichen.
-        2. Bei Treffer: DEXPI-Attribute in fielddevice.dexpiInfo schreiben.
+        1. Feldgeräte (ComponentType.FELDGERAET): TAG normalisiert mit ILF.tag abgleichen
+        2. MTP-Instanzen (pea.insts): name normalisiert mit Equipment.tag abgleichen 
+        Bei Treffer: DEXPI-Attribute in fielddevice.dexpiInfo schreiben.
 
     Args:
-        result: Geparste Dexpi-Instanz
+        dexpi: Geparste Dexpi-Instanz
         pea: Pea-Objekt aus peamodel.py
-
-    Beispiel in peaparser.py:
-        def processDexpi(self, dexpi: Dexpi):
-            from dexpiparser import applyDexpiToPea
-            applyDexpiToPea(dexpi, self.pea)
     """
     fieldDevices = pea.getComponentsByType(ComponentType.FELDGERAET)
 
     ### Messkreise -> Feldgeräte
-    loopIndex = {normalizeTag(loop.tag): loop for loop in result.ilfs}
+    loopIndex = {normalizeTag(loop.tag): loop for loop in dexpi.ilfs}
 
     for fd in fieldDevices:
         normTag = normalizeTag(getattr(fd, "tag", ""))
@@ -93,7 +87,7 @@ def applyDexpiToPea(result: Dexpi, pea) -> None:
             #     fd.pifIds = loop.pifIds
 
     ### Equipment -> PEA-Instanzen verknüpfen (Tag-basiertes Matching über pea.insts)
-    eqIndex = {normalizeTag(e.tag): e for e in result.equipments}
+    eqIndex = {normalizeTag(e.tag): e for e in dexpi.equipments}
     for inst in getattr(pea, "insts", []):
         normTag = normalizeTag(getattr(inst, "tag", ""))
         if normTag in eqIndex:
