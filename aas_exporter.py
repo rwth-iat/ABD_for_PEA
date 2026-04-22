@@ -114,47 +114,60 @@ class AasExporter:
     def __init__(self, pea: Pea):
         self.pea = pea
         self.store = aas.DictIdentifiableStore()
-        self.baseIRI = f"urn:Pea:{cleanStr(pea.name)}"
+        self.baseIRI = f"urn:pea:{cleanStr(pea.name).lower()}"
     
     ### Hilfsfunktionen
-    def export(self, filepath: str | Path, mtp_path: Path = None) -> None:
+    def export(self, filepath: str | Path, mtp_path: Path = None, dexpi: "Dexpi" = None, dexpi_xml_path: "Path | None" = None) -> None:
         """Die AAS erzeugen und sie als AASX-Datei speichern"""
         filepath = Path(filepath)
         self.pending_mtp = None
+        self.pending_dexpi_files = []   # Reset vor jedem Export
 
         ### Submodelle erzeugen
-        Nameplate = self.submodelNameplate()
         TechnicalData = self.submodelTechnicalData()
         ModuleTypePackage = self.submodelModuleTypePackage(mtp_path)
         ProcessEquipmentAssembly = self.submodelProcessEquipmentAssembly()
+        DEXPI = self.submodelDexpi(dexpi, dexpi_xml_path) if dexpi is not None else None
 
         ### AAS erzeugen
+        submodel_refs = {
+            aas.ModelReference.from_referable(ModuleTypePackage),
+            aas.ModelReference.from_referable(ProcessEquipmentAssembly),
+            aas.ModelReference.from_referable(TechnicalData),
+        }
+        if DEXPI is not None:
+            submodel_refs.add(aas.ModelReference.from_referable(DEXPI))
+
         shell = aas.AssetAdministrationShell(
             id_=f"{self.baseIRI}:Aas",
             asset_information=aas.AssetInformation(
                 global_asset_id=f"{self.baseIRI}:Asset",
                 asset_kind=aas.AssetKind.INSTANCE
             ),
-            submodel={
-                aas.ModelReference.from_referable(Nameplate),
-                aas.ModelReference.from_referable(TechnicalData),
-                aas.ModelReference.from_referable(ModuleTypePackage),
-                aas.ModelReference.from_referable(ProcessEquipmentAssembly),
-            }
+            submodel=submodel_refs
         )
 
         ### Alle Objekte im Store ablegen
-        for obj in [shell, Nameplate, TechnicalData, ModuleTypePackage, ProcessEquipmentAssembly]:
+        core_objects = [shell, ModuleTypePackage, ProcessEquipmentAssembly, TechnicalData]
+        if DEXPI is not None:
+            core_objects.append(DEXPI)
+        for obj in core_objects:
             self.store.add(obj)
 
         ### Als AASX exportieren
-        object_ids = {shell.id, Nameplate.id, TechnicalData.id, ModuleTypePackage.id, ProcessEquipmentAssembly.id}
+        object_ids = {shell.id, ModuleTypePackage.id, ProcessEquipmentAssembly.id, TechnicalData.id}
+        if DEXPI is not None:
+            object_ids.add(DEXPI.id)
         file_store = aasx.DictSupplementaryFileContainer()
 
         if self.pending_mtp:
             src_path, internal_path = self.pending_mtp
             with open(src_path, "rb") as f:
                 file_store.add_file(internal_path, f, "application/mtp")
+
+        for src_path, internal_path in self.pending_dexpi_files:
+            with open(src_path, "rb") as f:
+                file_store.add_file(internal_path, f, "application/xml")
                 
         with aasx.AASXWriter(str(filepath)) as writer:
             writer.write_aas_objects(
@@ -188,6 +201,7 @@ class AasExporter:
                 prop("ProcessConnection", k.procConnection),
                 prop("CurrentConsumption", k.currentConsumption),
                 prop("Power", k.power),
+                prop("MicroFuse", k.microFuse),
                 prop("Fuse", k.fuse),
                 prop("Relay", k.relay),
             ])
@@ -323,119 +337,15 @@ class AasExporter:
  
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Submodel 1:   Digital Nameplate — IDTA 02006-3-0-1
-    # idShort:      Nameplate
-    # semanticId:   https://admin-shell.io/idta/nameplate/3/0/Nameplate
-    #
-    # Pflichtfelder:
-    #   URIOfTheProduct                     AnyUri (card. 1)
-    #   ManufacturerName                    MLP (card. 1)
-    #   ManufacturerProductDesignation      MLP (card. 1)
-    #   AddressInformation                  SMC (card. 1)
-    #       Street                          MLP
-    #       Zipcode                         MLP
-    #       CityTown                        MLP
-    #       NationalCode                    MLP
-    #   OrderCodeOfManufacturer             String (card. 1)
-    # Optionale Felder: Hardwareversion, Softwareversion, DateOfManufacture ...
-    # ──────────────────────────────────────────────────────────────────────────
-    def submodelNameplate(self) -> aas.Submodel:
-        """Typenschild der PEA nach IDTA 02006-3-0-1  Digital Nameplate"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:Nameplate")
-        sm.id_short = "Nameplate"
-        sm.semantic_id = semanticId("https://admin-shell.io/idta/nameplate/3/0/Nameplate")
-
-        addToSubmodel(sm, [
-            prop("URIOfTheProduct", f"{self.baseIRI}:asset", valueType=aas.datatypes.AnyURI, semanticIRI="0112/2///61987#ABN590#002"),
-            mlp("ManufacturerName", "RWTH Aachen University - IAT", "0112/2///61987#ABA565#009"),
-            mlp("ManufacturerProductDesignation", "HoneyComb 10", "0112/2///61987#ABA567#009"),
-            prop("OrderCodeOfManufacturer", self.pea.name, semanticIRI="0112/2///61987#ABA950#008"),
-            prop("SoftwareVersion", self.pea.ns or "1.0.0", semanticIRI="0112/2///61987#ABA601#008"),
-            prop("CountryOfOrigin", "DE", semanticIRI="0112/2///61987#ABP462#001"),
-        ])
-
-        addrInfo = smc("AddressInformation", "https://admin-shell.io/zvei/nameplate/1/0/ContactInformations/AddressInformation")
-        addToCollection(addrInfo.value, [
-            mlp("Street", "Turmstraße 46", "0173-1#02-AAO128#002"),
-            mlp("Zipcode", "52064", "0173-1#02-AAO129#002"),
-            mlp("CityTown", "Aachen", "0173-1#02-AAO132#002"),
-            mlp("NationalCode","DE", "0173-1#02-AAO134#002"),
-        ])
-        sm.submodel_element.add(addrInfo)
-        return sm
-
-
-    # ──────────────────────────────────────────────────────────────────────────
-    # Submodel 2: Technical Data - IDTA 02003-1-2
-    # idShort: TechnicalData
-    # semanticId: https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2
-    #
-    # Plichtfelder: 
-    #   GeneralInformation                      SMC (card. 1)
-    #       ManufacturerName                    Property (card. 1)
-    #       ManufacturerProductDesignation      MLP (card. 1)
-    #       ManufacturerArticleNumber           Property (card. 1)
-    #       ManufacturerOrderCode               Property (card. 1)
-    #   TechnicalProperties                     SMC (card. 1)
-    #       MainSection{00}                     SMC (Electrical)
-    # Optionales Feld:
-    #   FurtherInformation                      SMC
-    #       TextStatement{00}                   MLP
-    #       ValidDate                           Property (card. 1)
-    # ──────────────────────────────────────────────────────────────────────────
-    def submodelTechnicalData(self) -> aas.Submodel:
-        """Technische Daten aller Komponenten der PEA nach IDTA 02003-1-2"""
-        sm = aas.Submodel(id_=f"{self.baseIRI}:TechnicalData")
-        sm.id_short = "TechnicalData"
-        sm.semantic_id = semanticId("https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2")
-
-        ### GeneralInformation
-        generalInfo = smc("GeneralInformation", "https://admin-shell.io/ZVEI/TechnicalData/GeneralInformation/1/1")
-        addToCollection(generalInfo.value, [
-            prop("ManufacturerName", "RWTH Aachen University - IAT", semanticIRI="0173-1#02-AAO677#002"),
-            mlp("ManufacturerProductDesignation", self.pea.name, "0173-1#02-AAW338#001"),
-            prop("ManufacturerArticleNumber", self.pea.name, semanticIRI="0173-1#02-AAO676#003"),
-            prop("ManufacturerOrderCode", self.pea.name, semanticIRI="0173-1#02-AAO227#002"),
-        ])
-        sm.submodel_element.add(generalInfo)
-
-        ### TechnicalProperties - Eine MainSection pro Komponententyp
-        technicalProps = smc("TechnicalProperties", "https://admin-shell.io/ZVEI/TechnicalData/TechnicalProperties/1/1")
-
-        types = {}
-        for comp in self.pea.comps:
-            types.setdefault(comp.compType.value if comp.compType else "Unknown", []).append(comp)
- 
-        for typeName, comps in sorted(types.items()):
-            sectionIdShort = f"MainSection_{cleanStr(typeName)}"
-            mainSection = smc(sectionIdShort, "https://admin-shell.io/ZVEI/TechnicalData/MainSection/1/1")
-            mainSection.display_name = aas.MultiLanguageNameType({"en": typeName})
-            for comp in comps:
-                mainSection.value.add(self.componentToCollection(comp))
-            technicalProps.value.add(mainSection)
-        sm.submodel_element.add(technicalProps)
-
-        ### FurtherInformation (Optional)
-        furtherInfo = smc("FurtherInformation", "https://admin-shell.io/ZVEI/TechnicalData/FurtherInformation/1/1")
-        addToCollection(furtherInfo.value, [
-            mlp("TextStatement01", f"As-Built-Documentation of the PEA {self.pea.name}", "https://admin-shell.io/ZVEI/TechnicalData/TextStatement/1/1"),
-            prop("ValidDate", date.today().isoformat(), semanticIRI="https://admin-shell.io/ZVEI/TechnicalData/ValidDate/1/1"),
-        ])
-        sm.submodel_element.add(furtherInfo)
-
-        return sm
-   
-    
-    # ──────────────────────────────────────────────────────────────────────────
-    # Submodel 3: Module Type Package - IDTA 02001-1-0 Abschnitt 2
+    # Submodel 1: Module Type Package - IDTA 02001-1-0
     # idShort:    ModuleTypePackage
     # semanticId: https://admin-shell.io/vdi/2658/1/0/MTPSubmodel
     #
     # Dieses Submodel repraesentiert den MTP-Typ und bettet die .mtp-Datei ein.
     # Pfichtfeld:
-    #   MTPFile             File (card. 1)
+    #   MTPFile                                 File (card. 1)
     # Optionales Feld:
-    #   MTPReferences       SMC       
+    #   MTPReferences                           SMC (card. 0..*)       
     # ──────────────────────────────────────────────────────────────────────────
     def submodelModuleTypePackage(self, mtp_path: Path = None) -> aas.Submodel:
         """MTP-Typ-Submodell nach IDTA 02001-1-0 Abschnitt 2"""
@@ -506,19 +416,19 @@ class AasExporter:
 
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Submodel 4: Process Equipment Assembly - IDTA 02001-1-0 Abschnitt 3
+    # Submodel 2: Process Equipment Assembly - IDTA 02001-1-0
     # idShort:    ProcessEquipmentAssembly
     # semanticId: https://admin-shell.io/vdi/2658/1/0/PEASubmodel
     #
     # Struktur:
-    #   DisplayName                     MLP (Optional)
-    #   Description                     MLP (Optional)
-    #   SourceList                      SMC (Optional)
-    #       OpcUaServer01               SMC
-    #           DiscoveryUrl01          Property (card. 1)
-    #           ApplicationUri01        Property (Optional)
-    #   Services                        (PEA-spezifische Erweiterung)
-    #   SensorsActuators                (PEA-spezifische Erweiterung)
+    #   DisplayName                             MLP (Optional)
+    #   Description                             MLP (Optional)
+    #   SourceList                              SMC (Optional)
+    #       OpcUaServer01                       SMC
+    #           DiscoveryUrl01                  Property (card. 1)
+    #           ApplicationUri01                Property (Optional)
+    #   Services                                (PEA-spezifische Erweiterung)
+    #   SensorsActuators                        (PEA-spezifische Erweiterung)
     # ──────────────────────────────────────────────────────────────────────────
     def submodelProcessEquipmentAssembly(self) -> aas.Submodel:
         """PEA-Instanzdaten nach IDTA 002001-1-0 ProcessEquipmentAssembly"""
@@ -549,7 +459,7 @@ class AasExporter:
                 servicesCol.value.add(self.serviceToCollection(serv))
             sm.submodel_element.add(servicesCol)
 
-        # Sensoren und Aktuatoren (PEA-spezifische Erweiterung)
+        # Sensoren und Aktoren (PEA-spezifische Erweiterung)
         if self.pea.sensacts:
             sensactsCol = smc("SensorsActuators")
             for inst in self.pea.sensacts:
@@ -560,12 +470,268 @@ class AasExporter:
 
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Submodel 5: DEXPI - IDTA 020012-1-0
+    # Submodel 3: Technical Data - IDTA 02003-1-2
+    # idShort: TechnicalData
+    # semanticId: https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2
+    #
+    # Plichtfelder: 
+    #   GeneralInformation                      SMC (card. 1)
+    #       ManufacturerName                    Property (card. 1)
+    #       ManufacturerProductDesignation      MLP (card. 1)
+    #       ManufacturerArticleNumber           Property (card. 1)
+    #       ManufacturerOrderCode               Property (card. 1)
+    #   TechnicalProperties                     SMC (card. 1)
+    #       MainSection{00}                     SMC (Electrical, card. 0..*)
+    # Optionales Feld:
+    #   FurtherInformation                      SMC (card. 0..1)
+    #       TextStatement01                     MLP (card. 0..*)
+    #       ValidDate                           Property (card. 1)
+    # ──────────────────────────────────────────────────────────────────────────
+    def submodelTechnicalData(self) -> aas.Submodel:
+        """Technische Daten aller Komponenten der PEA nach IDTA 02003-1-2"""
+        sm = aas.Submodel(id_=f"{self.baseIRI}:TechnicalData")
+        sm.id_short = "TechnicalData"
+        sm.semantic_id = semanticId("https://admin-shell.io/ZVEI/TechnicalData/Submodel/1/2")
+
+        ### GeneralInformation
+        generalInfo = smc("GeneralInformation", "https://admin-shell.io/ZVEI/TechnicalData/GeneralInformation/1/1")
+        addToCollection(generalInfo.value, [
+            prop("ManufacturerName", "RWTH Aachen University - IAT", semanticIRI="0173-1#02-AAO677#002"),
+            mlp("ManufacturerProductDesignation", self.pea.name, "0173-1#02-AAW338#001"),
+            prop("ManufacturerArticleNumber", self.pea.name, semanticIRI="0173-1#02-AAO676#003"),
+            prop("ManufacturerOrderCode", self.pea.name, semanticIRI="0173-1#02-AAO227#002"),
+        ])
+        sm.submodel_element.add(generalInfo)
+
+        ### TechnicalProperties - Eine MainSection pro Komponententyp
+        technicalProps = smc("TechnicalProperties", "https://admin-shell.io/ZVEI/TechnicalData/TechnicalProperties/1/1")
+
+        types = {}
+        for comp in self.pea.comps:
+            types.setdefault(comp.compType.value if comp.compType else "Unknown", []).append(comp)
+ 
+        for typeName, comps in sorted(types.items()):
+            sectionIdShort = f"MainSection_{cleanStr(typeName)}"
+            mainSection = smc(sectionIdShort, "https://admin-shell.io/ZVEI/TechnicalData/MainSection/1/1")
+            mainSection.display_name = aas.MultiLanguageNameType({"en": typeName})
+            for comp in comps:
+                mainSection.value.add(self.componentToCollection(comp))
+            technicalProps.value.add(mainSection)
+        sm.submodel_element.add(technicalProps)
+
+        ### FurtherInformation (Optional)
+        furtherInfo = smc("FurtherInformation", "https://admin-shell.io/ZVEI/TechnicalData/FurtherInformation/1/1")
+        addToCollection(furtherInfo.value, [
+            mlp("TextStatement01", f"As-Built-Documentation of the PEA {self.pea.name}", "https://admin-shell.io/ZVEI/TechnicalData/TextStatement/1/1"),
+            prop("ValidDate", date.today().isoformat(), semanticIRI="https://admin-shell.io/ZVEI/TechnicalData/ValidDate/1/1"),
+        ])
+        sm.submodel_element.add(furtherInfo)
+
+        return sm
+   
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Submodel 4: DEXPI - IDTA 02012-1-0
     # idShort:    DEXPI
     # semanticId: https://admin-shell.io/idta/DEXPI/1/0/Submodel
     #
-    # Pflichtfelder:
-    #   PlanMetadata        SMC (card. 1)
-    #   Model{00}           SMC (card. 1..*)
-    #       ModelFile       File (card. 1)
+    # Struktur:
+    #   PlantMetadata                           SMC (card. 1)
+    #      Optional properties - semanticIds aus http://sandbox.dexpi.org/rdl/
+    #   Model01                                 SMC (card. 1..*)
+    #       ModelMetadata                       SMC (card. 0..1)
+    #       ModelFile                           File (card. 1)    mimeType=application/xml
+    #       MappingDirectory                    SMC (card. 0..1)
+    #           {LocalId}                       SMC (card. 0..*)
+    #               TagMapping oder SubTagMapping
     # ──────────────────────────────────────────────────────────────────────────
+    def submodelDexpi(self, dexpi: "Dexpi", dexpi_xml_path: "Path | None" = None) -> aas.Submodel:
+        """
+        DEXPI-Submodell nach IDTA 02012-1-0
+ 
+        Args:
+            dexpi:              Gefülltes Dexpi-Objekt aus dexpiparser.parseDexpi()
+            dexpi_xml_path:     Optionaler Pfad zur ProteusXML-Datei (wird als ModelFile ins AASX eingebettet)
+        Returns:
+            aas.Submodel mit idShort="DEXPI"
+        """
+        sm = aas.Submodel(id_=f"{self.baseIRI}:Dexpi")
+        sm.id_short = "DEXPI"
+        sm.semantic_id = semanticId("https://admin-shell.io/idta/DEXPI/1/0/Submodel")
+ 
+        plantMeta = smc("PlantMetadata", "https://admin-shell.io/idta/DEXPI/1/0/PlantMetadata")
+        addToCollection(plantMeta.value, [
+            prop("EnterpriseName",
+                 dexpi.plantInfo.attributes.get("EnterpriseName") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/EnterpriseNameAssignmentClass"),
+            prop("EnterpriseIdentificationCode",
+                 dexpi.plantInfo.attributes.get("EnterpriseIdentificationCode") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/EnterpriseIdentificationCodeAssignmentClass"),
+            prop("SiteName",
+                 dexpi.plantInfo.attributes.get("SiteName") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/SiteNameAssignmentClass"),
+            prop("SiteIdentificationCode",
+                 dexpi.plantInfo.attributes.get("SiteIdentificationCode") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/SiteIdentificationCodeAssignmentClass"),
+            prop("ProcessPlantName",
+                 dexpi.plantInfo.attributes.get("ProcessPlantName") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/ProcessPlantNameAssignmentClass"),
+            prop("ProcessPlantIdentificationCode",
+                 dexpi.plantInfo.attributes.get("ProcessPlantIdentificationCode") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/ProcessPlantIdentificationCodeAssignmentClass"),
+            prop("PlantSectionName",
+                 dexpi.plantInfo.attributes.get("PlantSectionName") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/PlantSectionNameAssignmentClass"),
+            prop("PlantSectionIdentificationCode",
+                 dexpi.plantInfo.attributes.get("PlantSectionIdentificationCode") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/PlantSectionIdentificationCodeAssignmentClass"),
+            prop("ProjectName",
+                 dexpi.plantInfo.attributes.get("ProjectName") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/ProjectNameAssignmentClass"),
+            prop("ProjectNumber",
+                 dexpi.plantInfo.attributes.get("ProjectNumber") if hasattr(dexpi.plantInfo, "attributes") else None,
+                 semanticIRI="http://sandbox.dexpi.org/rdl/ProjectNumberAssignmentClass"),
+            prop("ManufacturerName", dexpi.plantInfo.originSystem or None, semanticIRI="0173-1#02-AAO677#002"),
+            prop("DateOfManufacture", dexpi.plantInfo.date or None, semanticIRI="0173-1#02-AAR972#002"),
+        ])
+        sm.submodel_element.add(plantMeta)
+ 
+        model01 = smc("Model01", "https://admin-shell.io/idta/DEXPI/1/0/Model")
+        sm.submodel_element.add(model01)
+ 
+        modelMetadata = smc("ModelMetadata", "https://admin-shell.io/idta/DEXPI/1/0/ModelMetadata")
+        addToCollection(modelMetadata.value, [
+            # CreationDate aus plantInfo.date (ProteusXML: PlantInformation/@Date)
+            prop("CreationDate", dexpi.plantInfo.date or None, semanticIRI="http://sandbox.dexpi.org/rdl/CreationDateRepresentationAssignmentClass"),
+            # CreatorName: Quellsystem z.B. "COMOS" aus originSystem
+            prop("CreatorName", dexpi.plantInfo.originSystem or None, semanticIRI="http://sandbox.dexpi.org/rdl/CreatorNameAssignmentClass"),
+            # DrawingNumber: Drawing.name
+            prop("DrawingNumber", dexpi.drawing.name or None, semanticIRI="http://sandbox.dexpi.org/rdl/DrawingNumberAssignmentClass"),
+            # DrawingSubTitle: Drawing.title als MLP
+            mlp("DrawingSubTitle", dexpi.drawing.title or None, "http://sandbox.dexpi.org/rdl/DrawingSubTitleAssignmentClass"),
+            # LastModificationDate: date aus plantInfo
+            prop("LastModificationDate", dexpi.plantInfo.date or None, semanticIRI="http://sandbox.dexpi.org/rdl/LastModificationDateRepresentationAssignmentClass"),
+        ])
+        model01.value.add(modelMetadata)
+ 
+        # Ohne dexpi_xml_path bleibt value=None (File-Element strukturell vorhanden)
+        if dexpi_xml_path is not None and Path(dexpi_xml_path).exists():
+            internal_xml_path = f"/aasx/dexpi/{Path(dexpi_xml_path).name}"
+            self.pending_dexpi_files.append((Path(dexpi_xml_path), internal_xml_path))
+            modelFile = aas.File(
+                id_short="ModelFile",
+                content_type="application/xml",
+                value=internal_xml_path,
+                semantic_id=semanticId("https://admin-shell.io/idta/DEXPI/1/0/ModelFile"),
+            )
+        else:
+            modelFile = aas.File(
+                id_short="ModelFile",
+                content_type="application/xml",
+                value=None,
+                semantic_id=semanticId("https://admin-shell.io/idta/DEXPI/1/0/ModelFile"),
+            )
+        model01.value.add(modelFile)
+ 
+        # Mapping lokaler ProteusXML-IDs auf globale Asset-IRIs
+        mappingDir = smc("MappingDirectory", "https://admin-shell.io/idta/DEXPI/1/0/MappingDirectory")
+ 
+        # Equipment -> TagMapping 
+        for eq in dexpi.equipments:
+            if not eq.id:
+                continue
+            # idShort = LocalId bereinigt: "-" wird durch "_" ersetzt
+            idShort = cleanStr(eq.id.replace("-", "_"))
+            tagMap = smc(idShort, "https://admin-shell.io/idta/DEXPI/1/0/TagMapping")
+            addToCollection(tagMap.value, [
+                prop("TagName", eq.tag, semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/TagName"),
+                prop("Class", eq.componentClass, semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/Class"),
+                prop("LocalId", eq.id, semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/LocalId"),
+            ])
+
+            # {LocalId}_rel – RelationshipElement
+            # first: FragmentReference auf ModelFile-Eintrag in der ProteusXML
+            # second: globale Asset-IRI
+            first = aas.ModelReference(
+                key=(
+                    aas.Key(type_=aas.KeyTypes.SUBMODEL, value=f"{self.baseIRI}:Dexpi"),
+                    aas.Key(type_=aas.KeyTypes.SUBMODEL_ELEMENT_COLLECTION, value="Model01"),
+                    aas.Key(type_=aas.KeyTypes.FILE, value="ModelFile"),
+                    aas.Key(type_=aas.KeyTypes.FRAGMENT_REFERENCE, value=f"ProteusXML@ID={eq.id}"),
+                ),
+                type_=aas.File,
+            )
+
+            second = aas.ExternalReference(
+                key=(aas.Key(type_=aas.KeyTypes.GLOBAL_REFERENCE, value=f"{self.baseIRI}:Asset"),
+            ))
+            tagMap.value.add(aas.RelationshipElement(
+                id_short=f"{idShort}_rel",
+                first=first,
+                second=second,
+                semantic_id=semanticId("https://admin-shell.io/idta/DEXPI/1/0/MappingRelationship"),
+            ))
+            mappingDir.value.add(tagMap)
+
+        # Lookup-Indizes für ILF -> Feldgerät in TechnicalData
+        tagToSection = self.buildTagToSectionMap()
+        fieldDeviceTags = {
+            cleanStr(comp.tag).lower().replace("_", ""): cleanStr(comp.tag)
+            for comp in self.pea.comps if isinstance(comp, FieldDevice)
+        }
+ 
+        # ILF -> TagMapping (ProcessInstrumentationFunction-Variante)
+        for loop in dexpi.ilfs:
+            if not loop.id:
+                continue
+            idShort = cleanStr(loop.id.replace("-", "_"))
+            tagMap = smc(idShort, "https://admin-shell.io/idta/DEXPI/1/0/TagMapping")
+            addToCollection(tagMap.value, [
+                prop("TagName", loop.tag, semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/TagName"),
+                prop("Class", "InstrumentationLoopFunction", semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/Class"),
+                prop("LocalId", loop.id, semanticIRI="https://admin-shell.io/idta/DEXPI/1/0/LocalId"),
+            ])
+
+            first = aas.ModelReference(
+                key=(
+                    aas.Key(type_=aas.KeyTypes.SUBMODEL, value=f"{self.baseIRI}:Dexpi"),
+                    aas.Key(type_=aas.KeyTypes.SUBMODEL_ELEMENT_COLLECTION, value="Model01"),
+                    aas.Key(type_=aas.KeyTypes.FILE, value="ModelFile"),
+                    aas.Key(type_=aas.KeyTypes.FRAGMENT_REFERENCE, value=f"ProteusXML@ID={loop.id}"),
+                ),
+                type_=aas.File,
+            )
+
+            # Passendes Feldgerät in TechnicalData suchen (ILF.tag -> Excel-TAG)
+            loopKey = cleanStr(loop.tag).lower().replace("_", "")
+            tagIdShort = fieldDeviceTags.get(loopKey)
+            sectionName = tagToSection.get(loopKey)
+
+            if tagIdShort and sectionName:
+                # Verlinkung auf konkretes Feldgerät im TechnicalData-Submodell
+                second = aas.ModelReference(
+                    key=(
+                        aas.Key(type_=aas.KeyTypes.SUBMODEL, value=f"{self.baseIRI}:TechnicalData"),
+                        aas.Key(type_=aas.KeyTypes.SUBMODEL_ELEMENT_COLLECTION, value="TechnicalProperties"),
+                        aas.Key(type_=aas.KeyTypes.SUBMODEL_ELEMENT_COLLECTION, value=sectionName),
+                        aas.Key(type_=aas.KeyTypes.SUBMODEL_ELEMENT_COLLECTION, value=tagIdShort),
+                    ),
+                    type_=aas.SubmodelElementCollection,
+                )
+            else:
+                # Kein Feldgerät in Excel gefunden -> Fallback auf Asset-IRI
+                second = aas.ExternalReference(
+                    key=(aas.Key(type_=aas.KeyTypes.GLOBAL_REFERENCE, value=f"{self.baseIRI}:Asset"),),
+                )
+            tagMap.value.add(aas.RelationshipElement(
+                id_short=f"{idShort}_rel",
+                first=first,
+                second=second,
+                semantic_id=semanticId("https://admin-shell.io/idta/DEXPI/1/0/MappingRelationship"),
+            ))
+            mappingDir.value.add(tagMap)
+ 
+        if mappingDir.value:
+            model01.value.add(mappingDir)
+ 
+        return sm

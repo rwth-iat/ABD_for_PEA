@@ -2,7 +2,6 @@
 unit_map.py
 ===========
     Mapping von numerischen Einheitenkennungen (aus dem MTP-Standard) auf deutsche Einheitenbezeichnungen.
-    Quelle: VDI/VDE/NAMUR 2658 / MTP-Standard Einheitencodierung.
 """
 
 from typing import Dict
