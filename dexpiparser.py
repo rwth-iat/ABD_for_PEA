@@ -35,10 +35,11 @@ Abhängigkeiten
 --------------
     Nur Python-Stdlib: xml.etree.ElementTree
     defusedxml wird empfohlen (wie im Rest des Projekts):
-        from defusedxml.ElementTree import parse
+        from defusedxml.ElementTree import parse as safeParse
 """
 
 from __future__ import annotations
+from defusedxml.ElementTree import parse as safeParse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -243,23 +244,23 @@ def parseDexpi(filePath: str) -> Dexpi:
     """
     path = Path(filePath)
     if not path.exists():
-        raise FileNotFoundError(f"DEXPI-Datei nicht gefunden: {filePath}")
+        raise FileNotFoundError(f"DEXPI file not found: {filePath}")
 
     result = Dexpi()
 
     ### BOM-sicheres Parsen: COMOS exportiert UTF-8 mit BOM (\xef\xbb\xbf)
     ### ET.parse() kann damit umgehen, aber wir lesen explizit um sicher zu sein.
     try:
-        tree = ET.parse(path)
+        tree = safeParse(path)
         root = tree.getroot()
     except ET.ParseError as e:
-        result.errors.append(f"XML-Parse-Fehler: {e}")
+        result.errors.append(f"XML parsing error: {e}")
         return result
 
     ### Sicherheitsprüfung: Root muss PlantModel sein
     if root.tag != "PlantModel":
         result.errors.append(
-            f"Unerwartetes Root-Element '{root.tag}', erwartet 'PlantModel'."
+            f"Unexpected root element '{root.tag}', expected 'PlantModel'."
         )
         return result
 
@@ -284,7 +285,7 @@ def parsePlantInfo(root: ET.Element, result: Dexpi):
     """PlantInformation -> PlantInfo"""
     pi = root.find("PlantInformation")
     if pi is None:
-        result.errors.append("PlantInformation-Element nicht gefunden.")
+        result.errors.append("PlantInformation-Element not found")
         return
 
     info = result.plantInfo
@@ -449,20 +450,20 @@ if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 2:
-        print("Verwendung: python dexpiparser.py <pfad_zur_xml>")
+        print("Usage: python dexpiparser.py <xml path>")
         sys.exit(1)
 
     result = parseDexpi(sys.argv[1])
     print(result.getSummary())
 
-    print("\n--- Equipment ---")
+    print("\n--- Equipments ---")
     for eq in result.equipments[:5]:
         print(f"  [{eq.id}] {eq.componentClass:40s} Tag={eq.tag}")
 
-    print("\n--- Messkreise ---")
+    print("\n--- Measurement circuits ---")
     for loop in result.ilfs:
-        print(f"  [{loop.id}] {loop.tag:15s} Funktion={loop.function:5s} Beschreibung={loop.description}")
+        print(f"  [{loop.id}] {loop.tag:15s} Function={loop.function:5s} Description={loop.description}")
 
-    print("\n--- Rohrsysteme ---")
+    print("\n--- Piping systems ---")
     for pipe in result.pipingSystems:
         print(f"  [{pipe.id}] {pipe.tag:8s} Medium={pipe.medium}")

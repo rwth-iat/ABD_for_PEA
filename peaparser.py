@@ -571,9 +571,9 @@ class PeaParser:
 
     def extractNumber(self, text: str) -> Optional[int]:
         """Erste Zahl aus einem Text extrahieren"""
-        if not text:
+        if text is None:
             return None
-        match = re.search(r'\d+', text)
+        match = re.search(r'\d+', str(text))
         return int(match.group()) if match else None
 
     def extractPoleNumber(self, text: Optional[str]) -> Optional[int]:
@@ -588,7 +588,7 @@ class PeaParser:
             if match.group(2):
                 poleCount += 1
             return poleCount
-        return 1
+        return None
 
     def extractInrushCurrent(self, text: Optional[str]) -> Optional[int]:
         """Einschaltstrom eines Buskopplers aus der Liste aller Komponenten extrahieren"""
@@ -632,10 +632,7 @@ class PeaParser:
         """Model einer Komponente aus der Liste aller Komponenten extrahieren"""
         if not text:
             return None
-        if "|" in str(text):
-            parts = str(text).split("|")
-            return parts[1].strip() if len(parts) > 1 else None
-        return str(text).strip()
+        return str(text).split("|")[0].strip()
 
     def extractRatedCurrentIn(self, text: Optional[str]) -> Optional[str]:
         """Nennstrom am Eingang einer Komponente aus der Liste aller Komponenten extrahieren"""
@@ -764,7 +761,14 @@ class PeaParser:
     def createNextVersion(self, releaseType: str = "patch") -> str:
         """Nächste Versionsnummer anhand der Semantische Versionierung Logik vorschlagen"""
         actual = self.metadata.get("version", "1.0.0")
-        major, minor, patch = map(int, actual.split('.'))
+        try: 
+            parts = actual.split('.')
+            if len(parts) != 3:
+                raise ValueError
+            major, minor, patch = map(int, actual.split('.'))
+        except (ValueError, AttributeError):
+            print(f"\nWarning: Invalid version format '{actual}', resetting to 1.0.0")
+            major, minor, patch = 1, 0, 0
         
         if releaseType == "major":              ### Große Umbauten
             return f"{major + 1}.0.0"
@@ -803,8 +807,11 @@ class PeaParser:
     def loadHistory(self) -> dict:
         """Versionshistorie der modularen Anlage laden"""
         if self.historyFile.exists():
-            with open(self.historyFile, 'r', encoding='utf-8') as f:
-                return json.load(f)
+            try:
+                with open(self.historyFile, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except Exception:
+                print(f"\n Warning: {self.historyFile.name} is damaged. Creating new history...")
 
         return {
             "versions": [],
@@ -825,6 +832,8 @@ class PeaParser:
         """Aktuelle Komponenten mit dem letzten gespeicherten Stand vergleichen"""
         changes = []
         lastVersion = self.metadata.get("version")
+        if self.peaDir is None:
+            return ["Initial Import (No changes)"]
         lastFile = self.peaDir / f"pea_v{lastVersion}.json"
 
         if not lastFile.exists():
@@ -869,15 +878,21 @@ class PeaParser:
                                 changes.append(f"NEW: {tag} - Channel '{name or idx + 1}'")
                                 continue
                             for k, val in channel.items():
-                                if k in oldChannel and str(val).strip() != str(oldChannel[k]).strip():
-                                    changes.append(f"CHANGED: {tag} - Channel '{name or idx + 1}' - {k}: '{oldChannel[k]}' -> '{val}'")
+                                if k in oldChannel:
+                                    norm_new = str(val).strip() if val is not None else ""
+                                    norm_old = str(oldChannel[k]).strip() if oldChannel[k] is not None else ""
+                                    if norm_new != norm_old:
+                                        changes.append(f"CHANGED: {tag} - Channel '{name or idx + 1}' - {k}: '{oldChannel[k]}' -> '{val}'")
 
                         for name in oldChannelMap:
                             if name not in currentKeys:
                                 changes.append(f"DELETED: {tag} - Channel '{name}'")
                         
-                    elif str(value).strip() != str(oldComp[key]).strip():
-                        changes.append(f"CHANGED: {tag} - {key}: '{oldComp[key]}' -> '{value}'")
+                    elif key != "channels":
+                        norm_new = str(value).strip() if value is not None else ""
+                        norm_old = str(oldComp[key]).strip() if oldComp[key] is not None else ""
+                        if norm_new != norm_old:
+                            changes.append(f"CHANGED: {tag} - {key}: '{oldComp[key]}' -> '{value}'")
 
         # Gelöschte Komponenten finden
         deletedTags = set(oldCompMap.keys()) - currentTags

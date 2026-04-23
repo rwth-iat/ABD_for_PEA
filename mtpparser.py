@@ -75,10 +75,10 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                 if gchild.get("Name") in ["CommunicationSet", "Communication"]:
                     interfaceLookup = {}
                     for extInt in gchild.findall(f".//{NAMESPACE}ExternalInterface"):
-                        id = extInt.get("ID")
+                        extId = extInt.get("ID")
                         val = extInt.findtext(f"{NAMESPACE}Attribute[@Name='Identifier']/{NAMESPACE}Value")
-                        if id:
-                            interfaceLookup[id] = val
+                        if extId:
+                            interfaceLookup[extId] = val
                     for node in gchild:
                         if node.get("Name") in ["InstanceList", "Instances"]:
                             # Instanzen parsen
@@ -182,9 +182,10 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                     serv = Service()
                     serv.name = gchild.get("Name")  # Name vom Service
                     serv.id = gchild.get("ID")  # ID vom Service
-                    serv.refid = gchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value") 
-                    for key in keys:
-                        serv.paramElem[key] = inst.paramElem[key]
+                    serv.refid = gchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
+                    if inst is not None: 
+                        for key in keys:
+                            serv.paramElem[key] = inst.paramElem[key]
                     pea.addService(serv)
 
                     # Prozeduren finden
@@ -306,7 +307,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -341,7 +343,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -381,7 +384,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -421,7 +425,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -456,7 +461,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -487,7 +493,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -518,7 +525,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
@@ -1161,7 +1169,8 @@ def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
                         for pn in portNodes:
                             # Port erstellen
                             port = Port()
-                            port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
+                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
+                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
                             port.name = pn.get("Name")
                             # x-Koordinate
                             if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
