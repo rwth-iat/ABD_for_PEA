@@ -8,7 +8,7 @@ Ein Python-Tool zur automatisierten Erfassung, Strukturierung und Versionierung 
 
 ## Übersicht
 
-Eine PEA ist eine modulare Prozessanlage, die über eine standardisierte MTP-Schnittstelle in übergeordnete Leitsysteme **(Process Orchestration Layer, POL)** eingebunden wird. Dieser Parser liest die MTP-Informationen einer PEA aus einer AML-Datei, deren elektrische Echtzeit-Dokumentation aus Excel-Dateien sowie das R&I-Fließbild aus einer DEXPI/Proteus-XML-Datei ein, fügt alle Quellen zu einem einheitlichen Datenmodell zusammen und verwaltet Änderungen automatisch über ein Versionierungssystem.
+Eine PEA ist eine modulare Prozessanlage, die über eine standardisierte MTP-Schnittstelle in übergeordnete Leitsysteme **(Process Orchestration Layer, POL)** eingebunden wird. Dieser Parser liest die MTP-Informationen einer PEA aus einer AML-Datei, deren elektrische bzw. PLT-Dokumentation aus Excel-Dateien sowie das R&I-Fließbild aus einer DEXPI/ProteusXML-Datei ein, fügt alle Quellen zu einem einheitlichen Datenmodell zusammen und verwaltet Änderungen automatisch über ein Versionierungssystem.
 
 ---
 
@@ -16,7 +16,7 @@ Eine PEA ist eine modulare Prozessanlage, die über eine standardisierte MTP-Sch
 
 | Datei | Format | Inhalt |
 |---|---|---|
-| `*_manifest.aml` | AutomationML (`.aml`) | MTP-Informationen: OPC-UA-Server, Instanzen, Services, Prozeduren, HMI-Layouts |
+| `*_manifest.aml` | AutomationML (`.aml`) | MTP-Informationen: OPC UA-Server, Instanzen, Services, Prozeduren, HMI-Layouts |
 | `*_Komponenten.xlsx` | Excel | Elektrische Komponenten (Hauptschalter, Schutzschalter, Netzteile, Buskoppler, Relais, Sicherungen, Busklemmen, Feldgeräte) |
 | `*_Feldgeräte.xlsx` | Excel | Feldgeräte (Sensoren, Aktoren, Motoren) mit Prozess- und Signaldaten |
 | `*_Busklemmen_Kanäle.xlsx` | Excel | Busklemmen mit ihren Signalkanälen |
@@ -29,14 +29,14 @@ Die Excel-Parser lesen die Spalten **kopfzeilenbasiert** - Spalten können in de
 
 ## Datenmodell (`peamodel.py`, `mtpmodel.py`, `dexpimodel.py`)
 
-Das Datenmodell ist dreischichtig aufgebaut. Die MTP-Klassen liegen in `mtpmodel.py`, die DEXPI-Klassen in `dexpimodel.py`. Alle drei Quellen werden als **direkte Felder** im zentralen `Pea`-Objekt (`peamodel.py`) zusammengeführt — DEXPI also genauso wie MTP und Excel, ohne separates Teilmodell-Objekt:
+Das Datenmodell ist dreischichtig aufgebaut. Die MTP-Klassen liegen in `mtpmodel.py`, die DEXPI-Klassen in `dexpimodel.py`. Alle drei Quellen werden als **direkte Felder** im zentralen `Pea`-Objekt (`peamodel.py`) zusammengeführt - DEXPI also genauso wie MTP und Excel, ohne separates Teilmodell-Objekt:
 
 **MTP-Schicht** (aus AML, befüllt durch `mtpparser.py`)
-- `Instance` - OPC-UA-Datenpunkt mit Grenzwerten, Einheit und Parameterstruktur
+- `Instance` - OPC UA-Datenpunkt mit Grenzwerten, Einheit und Parameterstruktur
 - `Service`, `Procedure` - Services und Prozeduren der PEA
 - `HMI`, `VisualObject`, `Pipe`, `Line`, `Junction`, `Source`, `Sink`, `Port` - HMI-Topologie
 
-**Echtzeit-Schicht** (aus Excel, befüllt durch `excelparser.py`)
+**Excel-Schicht** (aus Excel, befüllt durch `excelparser.py`)
 - `Component` - Basisklasse für alle elektrischen Komponenten (TAG, Typ, Hersteller, Artikelnummer, Eingangsspannung)
   - `MainSwitch` - Hauptschalter (Modell, Polzahl, Schutzart IP)
   - `CircuitBreaker` - Schutzschalter (Modell, Gerätetyp, Polzahl)
@@ -54,8 +54,8 @@ Das Datenmodell ist dreischichtig aufgebaut. Die MTP-Klassen liegen in `mtpmodel
 
 **R&I-Schicht** (aus DEXPI, befüllt durch `dexpiparser.py`, Klassen in `dexpimodel.py`)
 
-Die DEXPI-Daten liegen — wie MTP und Excel — als **direkte Felder** in der `Pea` (`plantInfo`, `drawing`, `equipments`, `ilfs`, `pifs`, `pnSystems`, `pnSegments`); ein separates `Dexpi`-Objekt gibt es nicht. Die zugehörigen Klassen aus `dexpimodel.py`:
-- `Equipment` / `Nozzle` - Apparate und Stutzen; Equipment trägt zusätzlich grafische `Line`-Elemente, eine Liste enthaltener `subEquipments` (Dekomposition) und einen `parentId`-Verweis
+Die DEXPI-Daten liegen - wie MTP und Excel - als **direkte Felder** in der `Pea` (`plantInfo`, `drawing`, `equipments`, `ilfs`, `pifs`, `pnSystems`, `pnSegments`). Ein separates `Dexpi`-Objekt gibt es nicht. Die zugehörigen Klassen aus `dexpimodel.py`:
+- `Equipment` / `Nozzle` - Apparate und Stutzen. Equipment trägt zusätzlich grafische `Line`-Elemente, eine Liste enthaltener `subEquipments` (Dekomposition) und einen `parentId`-Verweis
 - `Line` - grafisches `<Line>`-Element (Koordinaten + Darstellung) aus Equipment/Nozzle
 - `ILF` / `PIF` - Messkreise und MSR-Funktionen
 - `PNSystem` / `PNSegment` - Rohrleitungssysteme und ihre Teilstrecken
@@ -70,7 +70,7 @@ Bei jedem Lauf vergleicht der Parser die **SHA-256-Prüfsummen** aller Eingabeda
 
 | Releasetyp | Auslöser |
 |---|---|
-| `major` | Mehr als 10 neue oder gelöschte Komponenten (Schwellenwert konfigurierbar in `peaparser.py`) |
+| `major` | Mehr als 10 neue oder gelöschte Komponenten (Schwellenwert konfigurierbar in `peaparser.py`) oder Änderung ausschließlich an der MTP- bzw. DEXPI-Datei|
 | `minor` | Neue oder gelöschte Komponenten (bis zu 10) |
 | `patch` | Ausschließlich geänderte Attribute bestehender Komponenten |
 
@@ -103,8 +103,8 @@ Die AAS wird in **fünf Submodelle** aufgeteilt, die jeweils einem IDTA-Standard
 | Submodell | IDTA-Standard | Inhalt |
 |---|---|---|
 | `Nameplate` | IDTA 02006-3-0-1 | Digitales Typenschild der PEA (Hersteller, Bezeichnung, Version) |
-| `ModuleTypePackage` | IDTA 02001-1-0 | Eingebettete `.aml`-MTP-Datei + `MtpFieldDeviceLinks` (Verknüpfung MTP-Instanzen <-> Feldgeräte) |
-| `ProcessEquipmentAssembly` | IDTA 02001-1-0 | OPC-UA-Server-URL, Services, Prozeduren, Sensoren/Aktuatoren |
+| `ModuleTypePackage` | IDTA 02001-1-0 | Eingebettete `.aml`-MTP-Datei + `MTPReferences` (Verknüpfung MTP-Instanzen <-> Feldgeräte) |
+| `ProcessEquipmentAssembly` | IDTA 02001-1-0 | OPC UA-Server-URL, Services, Prozeduren, Sensoren/Aktuatoren |
 | `TechnicalData` | IDTA 02003-1-2 | Alle elektrischen Komponenten gruppiert nach Typ in `MainSection`-Elementen |
 | `Dexpi` | IDTA 02012-1-0 | Eingebettete ProteusXML-Datei, Plant-Metadaten, Equipment/Instrumentierung, `MappingDirectory` (Tag-Verknüpfung DEXPI <-> Feldgeräte) |
 
@@ -114,7 +114,7 @@ Die AAS wird in **fünf Submodelle** aufgeteilt, die jeweils einem IDTA-Standard
 - **Service / Prozedur:** `urn:pea:hc10:service:stirring`, `urn:pea:hc10:procedure:heat`
 - **Parameter / Sensor-Aktor:** `urn:pea:hc10:parameter:temperature`, `urn:pea:hc10:sensoractuator:tempsensor`
 
-Eigene URNs sind hier zulässig, da kein passendes Standardkonzept existiert; wo eine etablierte Konzept-IRI verfügbar ist, sollte diese bevorzugt werden.
+Eigene URNs sind hier zulässig, da kein passendes Standardkonzept existiert. Wo eine etablierte Konzept-IRI verfügbar ist, sollte diese bevorzugt werden.
 
 ---
 
@@ -179,7 +179,7 @@ python excelparser.py <Pfad zum Ordner mit den vier Excel-Dateien>
 |   |-- {PEA-Name}_versions/          Versionierte JSON- und AASX-Snapshots
 |   |-- metadata.json                 Aktuelle Version und SHA-256-Prüfsummen
 |   |__ history.json                  Vollständige Änderungshistorie
-|-- peamodel.py                       Zentrales Datenmodell (Pea, Komponenten; hält MTP- und DEXPI-Teilmodell)
+|-- peamodel.py                       Zentrales Datenmodell (Pea, Komponenten. Es hält MTP- und DEXPI-Teilmodell)
 |-- mtpmodel.py                       MTP-spezifische Datenklassen (Instance, Service, Procedure, etc.)
 |-- dexpimodel.py                     DEXPI-spezifische Datenklassen (Dexpi, Equipment, Nozzle, Line, ILF, PIF, ...)
 |-- peaparser.py                      Orchestrator: ruft die Parser auf, Versionierung, Haupteinstiegspunkt
