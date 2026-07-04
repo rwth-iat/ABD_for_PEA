@@ -19,13 +19,13 @@ mtpmodel.py
         HMI             Vollständiges HMI-Layout (Bild mit allen grafischen Objekten)
 """
 
-from typing import Dict, Any
+from typing import List, Dict, Any
 
 class Instance:
     def __init__(self, name, id):
         self.name = name # Name der Instanz
         self.id = id # ID der Instanz
-        self.refid = None # refID der Instanz
+        self.refId = None # refID der Instanz
         self.min = None # Minimaler Grenzwert der Instanz
         self.max = None # Maximaler Grenzwert der Instanz
         self.default = None # Standardwert der Instanz
@@ -105,7 +105,7 @@ class Instance:
 
     def addRefId(self, refId: str) -> None:
         """refID zur Instanz hinzufügen"""
-        self.refid = refId
+        self.refId = refId
 
     def addMin(self, minVal:float) -> None:
         """Einen unteren Grenzwert hinzufügen"""
@@ -127,7 +127,7 @@ class Instance:
         return {
             "name": self.name,
             "id": self.id,
-            "refId": self.refid,
+            "refId": self.refId,
             "min": self.min,
             "max": self.max,
             "default": self.default,
@@ -140,60 +140,60 @@ class Procedure:
     def __init__(self, name:str, id:str):
         self.name = name # Name der Prozedur
         self.id = id # ID der Prozedur
-        self.params = [] # Parameterliste der Prozedur
-        self.compl = None # Flag, das angibt, ob die Prozedur selbstständig abgeschlossen wird oder nicht
+        self.parameters = [] # ParameterListe der Prozedur
+        self.complFlag = None # Flag, das angibt, ob die Prozedur selbstständig abgeschlossen wird oder nicht
         self.serviceId = None # ID vom Service, zu dem die Prozedur gehört
 
     def __str__(self) -> str:
         """Beschreibung der Prozedur"""
         descr = f"NAME: {self.name}, ID: {self.id}"
-        descr += f"\n   Parameter: {self.params}"
-        descr += f"\n   Self Completing: {self.compl}"
+        descr += f"\n   Parameter: {self.parameters}"
+        descr += f"\n   Self Completing: {self.complFlag}"
         return descr
 
     def addParameter(self, param:Instance) -> None:
         """Parameter zur Prozedur hinzufügen"""
-        self.params.append(param)
+        self.parameters.append(param)
 
     def getParameter(self, id:str) -> Instance:
         """Den angegebenen Parameter zurückgeben"""
-        return next((p for p in self.params if p.procId == id), None)
+        return next((p for p in self.parameters if p.id == id), None)
 
     def setSelfCompleting(self, complFlag:bool) -> None:
         """Das Flag für die automatische Vervollständigung der Prozedur setzen"""
-        self.compl = complFlag
+        self.complFlag = complFlag
     
     def toDict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
             "id": self.id,
             "serviceId": self.serviceId,
-            "selfCompleting": self.compl,
-            "params": [p.toDict() for p in self.params]
+            "selfCompleting": self.complFlag,
+            "parameters": [p.toDict() for p in self.parameters]
         }
 
 class Service:
     def __init__(self):
         self.name = "" # Name vom Service
         self.id = "" # ID vom Service
-        self.refid = "" # refID vom Service
+        self.refId = "" # refID vom Service
         self.paramElem = {} # paramElem vom Service
-        self.procs = [] # Prozeduren unter dem Service
+        self.procedures = [] # Prozeduren unter dem Service
 
     def __str__(self) -> str:
         """Beschreibung vom Service"""
-        descr = f"Name: {self.name}, ID: {self.id}, RefID: {self.refid}"
+        descr = f"Name: {self.name}, ID: {self.id}, RefID: {self.refId}"
         descr += f"\n   paramElem: {self.paramElem}"
-        descr += f"\n   Procedures: {self.procs}"
+        descr += f"\n   Procedures: {self.procedures}"
         return descr
 
     def toDict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
             "id": self.id,
-            "refid": self.refid,
+            "refId": self.refId,
             "paramElem": self.paramElem,
-            "procs": [p.toDict() for p in self.procs]
+            "procedures": [p.toDict() for p in self.procedures]
         }
 
 class Port:
@@ -220,12 +220,12 @@ class VisualObject:
         self.height:int = 0 # Höhe des visuellen Objekts
         self.x:int = 0 # x-Koordinate des visuellen Objekts
         self.y:int = 0 # y-Koordinate des visuellen Objekts
-        self.zindex:int = 0 # z Index des visuellen Objekts
+        self.zIndex:int = 0 # z Index des visuellen Objekts
         self.rotation:int = 0 # rotation des visuellen Objekts
-        self.eClassVer:str = "" # eClass Version des visuellen Objekts
+        self.eClassVers:str = "" # eClass Version des visuellen Objekts
         self.eClassClass:str = "" # eClass Classification Class des visuellen Objekts
         self.eClassIRDI:str = "" # eClass IRDI des visuellen Objekts
-        self.ports:list[Port] = [] # Liste der Ports, über die das visuelle Objekt verfügt
+        self.ports:List[Port] = [] # Liste der Ports, über die das visuelle Objekt verfügt
 
     def toDict(self) -> Dict[str, Any]:
         return {
@@ -236,9 +236,9 @@ class VisualObject:
             "height": self.height,
             "x": self.x,
             "y": self.y,
-            "zIndex": self.zindex,
+            "zIndex": self.zIndex,
             "rotation": self.rotation,
-            "eClassVersion": self.eClassVer,
+            "eClassVerssion": self.eClassVers,
             "eClassClass": self.eClassClass,
             "eClassIRDI": self.eClassIRDI,
             "ports": [p.toDict() for p in self.ports]
@@ -249,15 +249,15 @@ class Junction:
         self.name:str = "" # Name des Topologieobjekts
         self.x:int = 0 # x-Koordinate des Topologieobjekts
         self.y:int = 0 # y-Koordinate des Topologieobjekts
-        self.zindex:int = 0 # z Index des Topologieobjekts
-        self.ports:list[Port] = [] # Liste der Ports, über die das Topologieobjekt verfügt
+        self.zIndex:int = 0 # z Index des Topologieobjekts
+        self.ports:List[Port] = [] # Liste der Ports, über die das Topologieobjekt verfügt
 
     def toDict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
             "x": self.x,
             "y": self.y,
-            "zIndex": self.zindex,
+            "zIndex": self.zIndex,
             "ports": [p.toDict() for p in self.ports]
         }
 
@@ -267,8 +267,8 @@ class Source:
         self.x:int = 0 # x-Koordinate des Quelle-Objekts
         self.y:int = 0 # y-Koordinate des Quelle-Objekts
         self.termId:str = "" # termID des Quelle-Objekts
-        self.zindex:int = 0 # z Index des Quelle-Objekts
-        self.ports:list[Port] = [] # Liste der Ports, über die das Quelle-Objekt verfügt
+        self.zIndex:int = 0 # z Index des Quelle-Objekts
+        self.ports:List[Port] = [] # Liste der Ports, über die das Quelle-Objekt verfügt
 
     def toDict(self) -> Dict[str, Any]:
         return {
@@ -276,7 +276,7 @@ class Source:
             "x": self.x,
             "y": self.y,
             "termID": self.termId,
-            "zIndex": self.zindex,
+            "zIndex": self.zIndex,
             "ports": [p.toDict() for p in self.ports]
         }
 
@@ -286,8 +286,8 @@ class Sink:
         self.x:int = 0 # x-Koordinate des Senke-Objekts
         self.y:int = 0 # y-Koordinate des Senke-Objekts
         self.termId:str = "" # termID des Senke-Objekts
-        self.zindex:int = 0 # z Index des Senke-Objekts
-        self.ports:list[Port] = [] # Liste der Ports, über die das Senke-Objekt verfügt
+        self.zIndex:int = 0 # z Index des Senke-Objekts
+        self.ports:List[Port] = [] # Liste der Ports, über die das Senke-Objekt verfügt
         
     def toDict(self) -> Dict[str, Any]:
         return {
@@ -295,7 +295,7 @@ class Sink:
             "x": self.x,
             "y": self.y,
             "termID": self.termId,
-            "zIndex": self.zindex,
+            "zIndex": self.zIndex,
             "ports": [p.toDict() for p in self.ports]
         }
 
@@ -303,16 +303,16 @@ class Pipe:
     def __init__(self):
         self.name:str = "" # Name der Rohrleitung
         self.direct:bool = False # ob die Rohrleitung ausgerichtet ist oder nicht
-        self.ep:str = "" # Edge-Pfad der Rohrleitung
-        self.zindex:int = 0 # the z Index der Rohrleitung
-        self.ports:list[Port] = [] # Liste aller Ports der Rohrleitung
+        self.edgePath:str = "" # Edge-Pfad der Rohrleitung
+        self.zIndex:int = 0 # the z Index der Rohrleitung
+        self.ports:List[Port] = [] # Liste aller Ports der Rohrleitung
         
     def toDict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
             "direct": self.direct,
-            "edge path": self.ep,
-            "zIndex": self.zindex,
+            "edge path": self.edgePath,
+            "zIndex": self.zIndex,
             "ports": [p.toDict() for p in self.ports]
         }
 
@@ -320,16 +320,16 @@ class Line:
     def __init__(self):
         self.type:str = "" # Typ der Linie, entweder function oder Messung
         self.name:str = "" # Name der Linie
-        self.ep:str = "" # Edge-Pfad der Linie
-        self.zindex:int = 0 # z Index der Linie
-        self.ports:list[Port] = [] # Liste aller Ports der Linie
+        self.edgePath:str = "" # Edge-Pfad der Linie
+        self.zIndex:int = 0 # z Index der Linie
+        self.ports:List[Port] = [] # Liste aller Ports der Linie
         
     def toDict(self) -> Dict[str, Any]:
         return {
             "type": self.type,
             "name": self.name,
-            "edge path": self.ep,
-            "zIndex": self.zindex,
+            "edge path": self.edgePath,
+            "zIndex": self.zIndex,
             "ports": [p.toDict() for p in self.ports]
         }
 
@@ -339,13 +339,13 @@ class HMI:
         self.width:int = 0 # Breite der HMI Instanz
         self.height:int = 0 # Höhe der HMI Instanz
         self.hierarchy:str = "" # Hierarchie-Level der HMI Instanz
-        self.visuals:list[VisualObject] = [] # Liste aller visuellen Objekte der HMI Instanz
-        self.juncts:list[Junction] = [] # Liste aller Topologieobjekte der HMI Instanz
-        self.srcs:list[Source] = [] # Liste aller Quelle Objekte der HMI Instanz
-        self.sinks:list[Sink] = [] # Liste aller Senke-Objekte der HMI Instanz
-        self.pipes:list[Pipe] = [] # Liste aller Pipe der HMI Instanz
-        self.lines:list[Line] = [] # Liste aller functionlinien der HMI Instanz
-        self.links:list[tuple[str,str]] = [] # Liste interner Verknüpfungen, bestehend aus den refIDs beider Verbindungsseiten
+        self.visuals:List[VisualObject] = [] # Liste aller visuellen Objekte der HMI Instanz
+        self.junctions:List[Junction] = [] # Liste aller Topologieobjekte der HMI Instanz
+        self.sources:List[Source] = [] # Liste aller Quelle Objekte der HMI Instanz
+        self.sinks:List[Sink] = [] # Liste aller Senke-Objekte der HMI Instanz
+        self.pipes:List[Pipe] = [] # Liste aller Pipe der HMI Instanz
+        self.lines:List[Line] = [] # Liste aller Funktionslinien der HMI Instanz
+        self.links:List[tuple[str,str]] = [] # Liste interner Verknüpfungen, bestehend aus den refIDs beider Verbindungsseiten
 
     def toDict(self) -> Dict[str, Any]:
         return {
@@ -354,8 +354,8 @@ class HMI:
             "height": self.height,
             "hierarchy": self.hierarchy,
             "visuals": [v.toDict() for v in self.visuals],
-            "junctions": [j.toDict() for j in self.juncts],
-            "sources": [s.toDict() for s in self.srcs],
+            "junctions": [j.toDict() for j in self.junctions],
+            "sources": [s.toDict() for s in self.sources],
             "sinks": [s.toDict() for s in self.sinks],
             "pipes": [p.toDict() for p in self.pipes],
             "lines": [l.toDict() for l in self.lines],

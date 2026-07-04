@@ -18,29 +18,374 @@ mtpparser.py
             Pfad zur .aml-Datei
         pea: Pea
             Zielobjekt - wird direkt befüllt (kein Rückgabewert)
+    
+    Standalone-Nutzung (Terminal)
+    -----------------------------
+        python mtpparser.py <Hier kommt der Pfad zur MTP-Datei>
+ 
+        Optionen:
+            -s, --json <ausgabedatei.json>  Geparste Daten als JSON speichern
+            -n, --no-summary                Zusammenfassung im Terminal anzeigen (Standard)
  
     Abhängigkeiten
     --------------
         pip install defusedxml
 """
 
-from defusedxml.ElementTree import parse
+from defusedxml.ElementTree import parse, fromstring
 from dataclasses import dataclass, field
-from typing import Union
+from typing import Union, Optional
+from unit_map import UNIT_MAP
 from pathlib import Path
 from peamodel import Pea
-from mtpmodel import  (Instance, Service, Procedure, HMI, VisualObject, Junction, Sink, Source, Pipe, Line, Port)
+from mtpmodel import *
+import zipfile
+# import io
+import json
+
+import shutil
+TERMINAL_WIDTH = 65 # shutil.get_terminal_size().columns
 
 
-### Statische Variablen
+# ──────────────────────────────────────────────────────────────────────────────
+# Konstanten
+# ──────────────────────────────────────────────────────────────────────────────
 NAMESPACE = "{http://www.dke.de/CAEX}"
-from unit_map import UNIT_MAP
+
+INSTANCE_SKIP_PATHS = {
+    "MTPDataObjectSUCLib/DataAssembly/PeaElement/PeaInformationLabel",
+    "MTPDataObjectSUCLib/DataAssembly/PeaElement/WebServerUrlInfo",
+    "MTPDataObjectSUCLib/DataAssembly/ServiceElement/ProcedureHealthView",
+}
+
+INSTANCE_SKIP_NAMES = {"InstanceList", "Instances"}
+
+INSTANCE_ATTRIBUTES = {
+    "WQC", "OSLevel", "CommandInfo", "CommandOp", "CommandInt", "CommandExt", "ProcedureOp","ProcedureInt",
+    "ProcedureExt", "StateCur", "CommandEn", "ProcedureCur", "ProcedureReq", "PosTextID", "InteractQuestionID",
+    "InteractAnswerID", "InteractAddInfo", "StateChannel", "StateOffAut", "StateOpAut", "StateAutAut", "StateOffOp",
+    "StateOpOp", "StateAutOp", "StateOpAct", "StateAutAct", "StateOffAct", "SrcChannel", "SrcExtAut", "SrcIntAut",
+    "SrcExtOp", "SrcIntOp","SrcIntAct", "SrcExtAct", "ProcParamApplyEn", "ProcParamApplyExt", "ProcParamApplyOp",
+    "ProcParamApplyInt", "ConfigParamApplyEn", "ConfigParamApplyExt", "ConfigParamApplyOp", "ConfigParamApplyInt",
+    "ReportValueFreeze", "ApplyEn", "ApplyExt", "ApplyOp", "ApplyInt", "Sync", "VExt", "VInt", "VOp", "VReq", "VFbk",
+    "VOut", "V", "Pos", "Ctrl", "FwdCtrl", "RevCtrl", "VSclMin", "VSclMax", "VMin", "VMax", "VUnit"
+}
+
+SERVICE_KEYS = [
+    "CommandEn", "CommandExt", "CommandInt", "CommandOp",
+    "ConfigParamApplyEn", "ConfigParamApplyExt", "ConfigParamApplyInt", "ConfigParamApplyOp",
+    "InteractAddInfo", "InteractAnswerID", "InteractQuestionID", "OSLevel", "PosTextID",
+    "ProcParamApplyEn", "ProcParamApplyExt", "ProcParamApplyInt", "ProcParamApplyOp",
+    "ProcedureCur", "ProcedureExt", "ProcedureInt", "ProcedureOp", "ProcedureReq",
+    "ReportValueFreeze", "SrcChannel", "SrcExtAct", "SrcExtAut", "SrcExtOp",
+    "SrcIntAct", "SrcIntAut", "SrcIntOp", "StateAutAct", "StateAutAut", "StateAutOp",
+    "StateChannel", "StateCur", "StateOffAct", "StateOffAut", "StateOffOp",
+    "StateOpAct", "StateOpAut", "StateOpOp"
+]
+
+# HMI-Pfade zu Builder-Funktionen
+HMI_VISUAL_PATH = "MTPHMISUCLib/VisualObject"
+HMI_JUNCTION = "MTPHMISUCLib/TopologyObject/Junction"
+HMI_SINK = "MTPHMISUCLib/TopologyObject/Termination/Sink"
+HMI_SOURCE = "MTPHMISUCLib/TopologyObject/Termination/Source"
+HMI_PIPE = "MTPHMISUCLib/Connection/Pipe"
+HMI_MLINE = "MTPHMISUCLib/Connection/MeasurementLine"
+HMI_FLINE = "MTPHMISUCLib/Connection/FunctionLine"
+HMI_NOZZLE = "MTPHMISUCLib/PortObject/Nozzle"
+HMI_LOGPORT = "MTPHMISUCLib/PortObject/LogicalPort"
+HMI_MEASPOINT = "MTPHMISUCLib/PortObject/MeasurementPoint"
 
 
-### Hilfsfunktion
+# ──────────────────────────────────────────────────────────────────────────
+# Hilfsfunktion
+# ──────────────────────────────────────────────────────────────────────────
 def getUnit(unitNr: int) -> str: 
     """Einheit zurückgeben, die der Kennung entspricht"""
     return UNIT_MAP.get(unitNr, f"Unbekannte Einheit ({unitNr})")
+
+def attr(node, name: str) -> Optional[str]:
+    """Entweder Value oder DefaultValue lesen. None zurückgeben wenn beide fehlen"""
+    return (
+        node.findtext(f".//{NAMESPACE}Attribute[@Name='{name}']/{NAMESPACE}Value")
+        or node.findtext(f".//{NAMESPACE}Attribute[@Name='{name}']/{NAMESPACE}DefaultValue")
+    )
+
+def attrDirect(node, name: str) -> Optional[str]:
+    """Wie attr, aber nur direkte Kind-Attribute werden gelesen (Kein .//)"""
+    return (
+        node.findtext(f"{NAMESPACE}Attribute[@Name='{name}']/{NAMESPACE}Value")
+        or node.findtext(f"{NAMESPACE}Attribute[@Name='{name}']/{NAMESPACE}DefaultValue")
+    )
+
+def attrInt(node, name: str, parent=None) -> Optional[int]:
+    """attr als int, mit optionalem Fallback auf direktes Kind"""
+    raw = attr(node, name) if parent is None else (
+        parent.findtext(f"{NAMESPACE}Value") or parent.findtext(f"{NAMESPACE}DefaultValue")
+    )
+    return int(raw) if raw is not None else None
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Ports-Builder
+# ──────────────────────────────────────────────────────────────────────────────
+def builPort(pn, portPath: str = HMI_NOZZLE) -> Port:
+    """Port-Objekt aus einem Nozzle / LogicalPort / MeasurementPoint aufbauen"""
+    port = Port()
+    port.name = pn.get("Name")
+    port.x = attr(pn, "X")
+    port.y = attr(pn, "Y")
+    if portPath == HMI_NOZZLE:
+        connector = pn.find(f".//ExternalInterface[@Name='Connector']")
+        port.connectId = connector.get("ID") if connector is not None else None
+    return port
+
+def buildPorts(node, portPath: str = HMI_NOZZLE) -> list:
+    """Alle Ports eines Knotens sammeln"""
+    return [builPort(pn, portPath) for pn in node.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='{portPath}']")]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# HMI-Objekt-Builder
+# ──────────────────────────────────────────────────────────────────────────────
+def buildVisualObject(node, pea: Pea) -> VisualObject:
+    v = VisualObject()
+    v.name = node.get("Name")
+    v.width = attr(node, "Width")
+    v.height = attr(node, "Height")
+    v.x = attr(node, "X")
+    v.y = attr(node, "Y")
+    v.zIndex = attr(node, "ZIndex")
+    v.rotation = attr(node, "Rotation")
+    v.eClassVers = attr(node, "eClassVersion")
+    v.eClassClass = attr(node, "eClassClassificationClass")
+    v.eClassIRDI = attr(node, "eClassIRDI")
+    v.refId = attr(node, "RefID")
+    v.refInst = pea.getInstance(instId=v.refId)
+    v.ports = buildPorts(node, HMI_NOZZLE)
+    return v
+
+def buildJunction(node) -> Junction:
+    j = Junction()
+    j.name = node.get("Name")
+    j.x = attr(node, "X")
+    j.y = attr(node, "Y")
+    j.zIndex = attr(node, "ZIndex")
+    j.ports = buildPorts(node, HMI_NOZZLE)
+    return j
+
+def buildSink(node) -> Sink:
+    s = Sink()
+    s.name = node.get("Name")
+    s.x = attr(node, "X")
+    s.y = attr(node, "Y")
+    s.zIndex = attr(node, "ZIndex")
+    s.termId = attr(node, "TermID")
+    s.ports = buildPorts(node, HMI_NOZZLE)
+    return s
+
+def buildSource(node) -> Sink:
+    s = Source()
+    s.name = node.get("Name")
+    s.x = attr(node, "X")
+    s.y = attr(node, "Y")
+    s.zIndex = attr(node, "ZIndex")
+    s.termId = attr(node, "TermID")
+    s.ports = buildPorts(node, HMI_NOZZLE)
+    return s
+
+def buildPipe(node) -> Pipe:
+    p = Pipe()
+    p.name = node.get("Name")
+    p.direct = attr(node, "Directed")
+    p.edgePath = attr(node, "Edgepath")
+    p.zIndex = attr(node, "ZIndex")
+    p.ports =buildPorts(node, HMI_NOZZLE)
+    return p
+
+def buildMeasurementLine(node) -> Line:
+    l = Line()
+    l.type = "Measurement Line"
+    l.name = node.get("Name")
+    l.edgePath = attr(node, "Edgepath")
+    l.zIndex = attr(node, "ZIndex")
+    l.ports = buildPorts(node, HMI_MEASPOINT)
+    return l
+ 
+def buildFunctionLine(node) -> Line:
+    l = Line()
+    l.type = "Function Line"
+    l.name = node.get("Name")
+    l.edgePath = attr(node, "Edgepath")
+    l.ports = buildPorts(node, HMI_LOGPORT)
+    return l
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# HMI-Kinder verteilen
+# ──────────────────────────────────────────────────────────────────────────────
+def parseHMIChildren(hmiNode, hmi: HMI, pea: Pea) -> None:
+    """Breite / Höhe / Hierarchie und alle grafischen Objekte eines HMI-Knotens lesen"""
+    for child in hmiNode:
+        tag = child.tag
+        path = child.get("RefBaseSystemUnitPath", "")
+
+        if tag == f"{NAMESPACE}Attribute":
+            name = child.get("Name")
+            v = child.findtext(f"{NAMESPACE}Value")
+            d = child.findtext(f"{NAMESPACE}DefaultValue")
+            val = v if v is not None else d
+            if name == "Width" and val: hmi.width = int(val)
+            elif name == "Height" and val: hmi.height = int(val)
+            elif name == "HierarchyLevel" and val: hmi.hierarchy = val
+        
+        elif tag == f"{NAMESPACE}InternalElement":
+            if path == HMI_VISUAL_PATH: hmi.visuals.append(buildVisualObject(child, pea))
+            elif path == HMI_JUNCTION: hmi.junctions.append(buildJunction(child))
+            elif path == HMI_SINK: hmi.sinks.append(buildSink(child))
+            elif path == HMI_SOURCE: hmi.sources.append(buildSource(child))
+            elif path == HMI_PIPE: hmi.pipes.append(buildPipe(child))
+            elif path == HMI_MLINE: hmi.lines.append(buildMeasurementLine(child))
+            elif path == HMI_FLINE: hmi.lines.append(buildFunctionLine(child))
+
+        elif tag == f"{NAMESPACE}InternalLink":
+            hmi.links.append((child.get("RefPartnerSideA"), child.get("RefPartnerSideB")))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Abschnitts-Parser
+# ──────────────────────────────────────────────────────────────────────────────
+def parseModuleTypePackage(node, pea: Pea) -> None:
+    firstElem = node.find(f"{NAMESPACE}InternalElement")
+    if firstElem is not None:
+        pea.nameMtp(name=firstElem.get("Name"))
+ 
+    for gchild in node.iter(f"{NAMESPACE}InternalElement"):
+        if gchild.get("Name") not in ["CommunicationSet", "Communication"]:
+            continue
+ 
+        # Interface-Lookup aufbauen
+        interfaceLookup = {
+            ext.get("ID"): ext.findtext(f"{NAMESPACE}Attribute[@Name='Identifier']/{NAMESPACE}Value")
+            for ext in gchild.findall(f".//{NAMESPACE}ExternalInterface")
+            if ext.get("ID")
+        }
+ 
+        for child in gchild:
+            if child.get("Name") in ["InstanceList", "Instances"]:
+                parseInstances(child, pea, interfaceLookup)
+            elif child.get("Name") in ["SourceList", "Sources"]:
+                pea.addUrl(url=child.findtext(f".//*[@Name='Endpoint']/{NAMESPACE}Value"))
+                pea.namespace = child.findtext(f".//*[@Name='Namespace']/{NAMESPACE}Value")
+ 
+ 
+def parseInstances(node, pea: Pea, interfaceLookup: dict) -> None:
+    for instNode in node.iter(f"{NAMESPACE}InternalElement"):
+        if instNode.get("Name") in INSTANCE_SKIP_NAMES:
+            continue
+        if instNode.get("RefBaseSystemUnitPath") in INSTANCE_SKIP_PATHS:
+            continue
+ 
+        inst = Instance(name=instNode.get("Name"), id=instNode.get("ID"))
+ 
+        for attrNode in instNode.iter(f"{NAMESPACE}Attribute"):
+            name = attrNode.get("Name")
+            val = attrNode.findtext(f"{NAMESPACE}Value")
+            defaultVal = attrNode.findtext(f"{NAMESPACE}DefaultValue")
+ 
+            if name == "RefID":
+                inst.addRefId(val)
+            elif name in INSTANCE_ATTRIBUTES:
+                inst.paramElem[name]["ID"]      = interfaceLookup.get(val)
+                inst.paramElem[name]["Default"] = defaultVal
+                if   name == "VReq" and defaultVal: inst.default  = float(defaultVal)
+                elif name == "VMin" and defaultVal: inst.addMin(float(defaultVal))
+                elif name == "VMax" and defaultVal: inst.addMax(float(defaultVal))
+                elif name == "VUnit" and defaultVal:
+                    uid = int(defaultVal)
+                    inst.unitval = uid
+                    inst.addUnit(getUnit(uid))
+ 
+        pea.addInstance(inst)
+ 
+ 
+def parseServices(node, pea: Pea) -> None:
+    for gchild in node:
+        if gchild.tag != f"{NAMESPACE}InternalElement":
+            continue
+ 
+        refId = gchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
+        inst = pea.getInstance(instId=refId)
+ 
+        serv = Service()
+        serv.name = gchild.get("Name")
+        serv.id = gchild.get("ID")
+        serv.refId = refId
+        if inst is not None:
+            for key in SERVICE_KEYS:
+                serv.paramElem[key] = inst.paramElem[key]
+        pea.addService(serv)
+ 
+        for ggchild in gchild:
+            if ggchild.tag != f"{NAMESPACE}InternalElement":
+                continue
+ 
+            proc = Procedure(name=ggchild.get("Name"), id=ggchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value"))
+            proc.serviceId = serv.id
+            serv.procedures.append(proc)
+            pea.procedures.append(proc)
+ 
+            for paramNode in ggchild:
+                if paramNode.tag == f"{NAMESPACE}InternalElement":
+                    for refNode in paramNode.iter(f"{NAMESPACE}Attribute"):
+                        if refNode.get("Name") == "RefID":
+                            refVal = refNode.findtext(f"{NAMESPACE}Value")
+                            if pea.hasInstance(refVal):
+                                proc.addParameter(pea.getInstance(refVal))
+                elif paramNode.tag == f"{NAMESPACE}Attribute":
+                    if   paramNode.get("Name") == "IsSelfCompleting":
+                        proc.setSelfCompleting(paramNode.findtext(f"{NAMESPACE}Value"))
+                    elif paramNode.get("Name") == "ProcedureID":
+                        raw = paramNode.findtext(f"{NAMESPACE}Value")
+                        if raw is not None:
+                            proc.procId = int(raw)
+ 
+
+def parseHMI(node, pea: Pea) -> None:
+    pictures = node.findall(".//*[@RefBaseSystemUnitPath='MTPHMISUCLib/Picture']")
+    if not pictures:
+        return
+ 
+    if len(pictures) == 1:
+        # HC2040: ein Bild, immer RI
+        hmi = HMI()
+        hmi.type = "RI_Fliessbild"
+        parseHMIChildren(pictures[0], hmi, pea)
+        pea.hmis.append(hmi)
+    else:
+        # PEA: mehrere Bilder (Services + RI_Fliessbild)
+        hmi = HMI()
+        for pic in pictures:
+            if pic.get("Name") == "Services":
+                hmi.type = "Service"
+                parseHMIChildren(pic, hmi, pea)
+                pea.hmis.append(hmi)
+                hmi = HMI()
+            elif pic.get("Name") == "RI_Fliessbild":
+                hmi.type = "RI_Fliessbild"
+                parseHMIChildren(pic, hmi, pea)
+                pea.hmis.append(hmi)
+                hmi = HMI()
+ 
+
+def parsePictures(node, pea: Pea) -> None:
+    """HC30-Variante: InstanceHierarchy 'Pictures'."""
+    pic = node.find(f".//*[@RefBaseSystemUnitPath='MTPHMISUCLib/Picture'][@Name='{pea.name}']")
+    if pic is None:
+        return
+    hmi = HMI()
+    hmi.type = "RI_Fliessbild"
+    parseHMIChildren(pic, hmi, pea)
+    pea.hmis.append(hmi)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -48,1147 +393,210 @@ def getUnit(unitNr: int) -> str:
 # ──────────────────────────────────────────────────────────────────────────────
 def parseMtp(amlPath: Union[str, Path], pea: Pea) -> None:
     """
-    MTP-Datei (.aml) parsen und Ergebnisse direkt in *pea* schreiben.
+    MTP-Datei (.aml / .mtp) parsen und Ergebnisse direkt in *pea* schreiben.
  
-    Die Funktion befüllt folgende Felder von *pea*:
-        - name / url / ns
-        - insts  (Instanzen)
-        - servs  (Services)
-        - procs  (Prozeduren)
-        - hmis   (HMI-Layouts)
-        - sensacts (Sensoren & Aktoren, wird am Ende aufgebaut)
+    Befüllt: pea.name, pea.url, pea.ns, pea.instances, pea.services,
+             pea.procedures, pea.hmis, pea.sensorsActuators.
  
     Args:
-        amlPath:  Pfad zur .aml-Datei
-        pea:      Ziel-Pea-Objekt
+        amlPath:  Pfad zur .aml- oder .mtp-Datei
+        pea:      Ziel-Pea-Objekt (wird in-place verändert)
     """
-    tree = parse(Path(amlPath))
-    root = tree.getroot()
+    amlPath = Path(amlPath)
+ 
+    if zipfile.is_zipfile(amlPath):
+        with zipfile.ZipFile(amlPath) as z:
+            names     = z.namelist()
+            aml_entry = next((n for n in names if n.lower() == "manifest.aml"), None) \
+                     or next((n for n in names if n.lower().endswith(".aml")), None)
+            if aml_entry is None:
+                raise FileNotFoundError(f"Keine .aml-Datei in {amlPath} gefunden. Inhalt: {names}")
+            raw  = z.read(aml_entry).lstrip(b'\xef\xbb\xbf')  # UTF-8 BOM entfernen
+            root = fromstring(raw)
+    else:
+        root = parse(amlPath).getroot()
+ 
+    SECTION_PARSERS = {
+        "ModuleTypePackage": parseModuleTypePackage,
+        "Services": parseServices,
+        "HMI": parseHMI,
+        "Pictures": parsePictures,
+    }
+ 
+    for child in root:
+        if child.tag != f"{NAMESPACE}InstanceHierarchy":
+            continue
+        name = child.get("Name")
+        if name in SECTION_PARSERS:
+            SECTION_PARSERS[name](child, pea)
+ 
+    # Sensoren und Aktoren ableiten
+    for inst in pea.instances:
+        if not (pea.hasParameter(inst.id) or pea.hasProcedure(inst.id)
+                or pea.hasService(inst.id) or inst.name == "PeaInformationLabel"):
+            pea.sensorsActuators.append(inst)
+ 
+ 
+# ──────────────────────────────────────────────────────────────────────────────
+# JSON-Export
+# ──────────────────────────────────────────────────────────────────────────────
+ 
+def exportJson(pea: Pea, outPath: Union[str, Path]) -> None:
+    """
+    Geparste MTP-Daten aus *pea* als JSON-Datei speichern.
+ 
+    Exportiert: Name, URL, Namespace, Instanzen, Services, Prozeduren, HMIs.
+ 
+    Args:
+        pea:     Befülltes Pea-Objekt (nach parseMtp)
+        outPath: Zieldatei (.json)
+    """
+    data = {
+        "name": pea.name,
+        "url": pea.url,
+        "namespace": pea.namespace,
+        "instances": [
+            {
+                "name": inst.name,
+                "id": inst.id,
+                "refId": inst.refId,
+                "min": inst.min,
+                "max": inst.max,
+                "default": inst.default,
+                "unit": inst.unit,
+                "unitval": inst.unitval,
+            }
+            for inst in pea.instances
+        ],
+        "services": [
+            {
+                "name": serv.name,
+                "id": serv.id,
+                "refId": serv.refId,
+                "procedures": [
+                    {
+                        "name": proc.name,
+                        "id": proc.id,
+                        "selfCompleting": proc.complFlag,
+                        "parameters": [p.name for p in proc.parameters],
+                    }
+                    for proc in serv.procedures
+                ],
+            }
+            for serv in pea.services
+        ],
+        "sensorsActuators": [
+            {"name": i.name, "id": i.id, "unit": i.unit}
+            for i in pea.sensorsActuators
+        ],
+        "hmis": [
+            {
+                "type": hmi.type,
+                "width": hmi.width,
+                "height": hmi.height,
+                "hierarchy": hmi.hierarchy,
+                "visuals": len(hmi.visuals),
+                "junctions": len(hmi.junctions),
+                "pipes": len(hmi.pipes),
+                "lines": len(hmi.lines),
+                "sinks": len(hmi.sinks),
+                "sources": len(hmi.sources),
+            }
+            for hmi in pea.hmis
+        ],
+    }
+ 
+    outPath = Path(outPath)
+    outPath.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"JSON gespeichert: {outPath}")
+ 
+ 
+# ──────────────────────────────────────────────────────────────────────────────
+# Zusammenfassung
+# ──────────────────────────────────────────────────────────────────────────────
+ 
+def getSummary(pea: Pea) -> str:
+    """
+    Lesbare Zusammenfassung der geparsten MTP-Daten als String.
+ 
+    Args:
+        pea: Befülltes Pea-Objekt (nach parseMtp)
+ 
+    Returns:
+        Mehrzeiliger String zur Ausgabe im Terminal.
+    """
+    lines = [
+        "=" * TERMINAL_WIDTH,
+        f"  MTP-Zusammenfassung: {pea.name}",
+        "=" * TERMINAL_WIDTH,
+        f"  OPC-UA Endpoint  : {pea.url}",
+        f"  Namespace        : {pea.namespace}",
+        "",
+        f"  Instanzen        : {len(pea.instances)}",
+        f"  Services         : {len(pea.services)}",
+        f"  Prozeduren       : {len(pea.procedures)}",
+        f"  Sensoren/Aktoren : {len(pea.sensorsActuators)}",
+        f"  HMI-Layouts      : {len(pea.hmis)}",
+        "",
+    ]
+ 
+    if pea.services:
+        lines.append("  Services & Prozeduren:")
+        for serv in pea.services:
+            lines.append(f"    |- {serv.name}")
+            for i, proc in enumerate(serv.procedures):
+                branch = "|_" if i == len(serv.procedures) - 1 else "|-"
+                sc = " [self-completing]" if proc.complFlag == "true" else " [not self-completing]"
+                lines.append(f"    │   {branch} {proc.name}{sc}  ({len(proc.parameters)} Parameter)")
+        lines.append("")
+ 
+    if pea.sensorsActuators:
+        lines.append("  Sensoren & Aktoren:")
+        for inst in pea.sensorsActuators:
+            unit = f"  [{inst.unit}]" if inst.unit else ""
+            rng  = f"  {inst.min}...{inst.max}" if inst.min is not None and inst.max is not None else ""
+            lines.append(f"    |- {inst.name}{unit}{rng}")
+        lines.append("")
+ 
+    if pea.hmis:
+        lines.append("  HMI-Layouts:")
+        for hmi in pea.hmis:
+            lines.append(
+                f"    |- [{hmi.type}]  {hmi.width}x{hmi.height}px  "
+                f"VisualObjects: {len(hmi.visuals)}  Pipes: {len(hmi.pipes)}  Junctions: {len(hmi.junctions)}"
+            )
+        lines.append("")
+ 
+    # lines.append("=" * TERMINAL_WIDTH)
+    return "\n".join(lines)
+ 
+ 
+# ──────────────────────────────────────────────────────────────────────────────
+# Hauptmethode
+# ──────────────────────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    import sys
+    import argparse
+    import textwrap
+ 
+    ap = argparse.ArgumentParser(description=textwrap.dedent('''\
+        MTP Parser for parsing data from an MTP file (.aml / .mtp)
+        Usage: python %(prog)s [-h] [-s <Name of the output file>.json] [-n] <Path to the MTP file>
+        '''), usage='python %(prog)s --help for more information', formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument('amlPath', help='<Path to the MTP file>')
+    ap.add_argument('-s', '--json', defaul='MTP_File.json', help='Save results as JSON')
+    ap.add_argument('-n', '--no-summary', action='store_true', help='Hide Summary')
+    args = ap.parse_args()
+ 
+    pea = Pea()
+    try:
+        parseMtp(args.amlPath, pea)
+    except FileNotFoundError as e:
+        print(f"\n[Aborting] {e}")
+        sys.exit(1)
 
-    # MTP parsen
-    for child in root: 
-        if child.tag == f"{NAMESPACE}InstanceHierarchy" and child.get("Name") == "ModuleTypePackage":
-            # Name der PEA
-            pea.nameMtp(name=child.find(f"{NAMESPACE}InternalElement").get("Name"))
-
-            for gchild in child.iter(f"{NAMESPACE}InternalElement"):
-                if gchild.get("Name") in ["CommunicationSet", "Communication"]:
-                    interfaceLookup = {}
-                    for extInt in gchild.findall(f".//{NAMESPACE}ExternalInterface"):
-                        extId = extInt.get("ID")
-                        val = extInt.findtext(f"{NAMESPACE}Attribute[@Name='Identifier']/{NAMESPACE}Value")
-                        if extId:
-                            interfaceLookup[extId] = val
-                    for node in gchild:
-                        if node.get("Name") in ["InstanceList", "Instances"]:
-                            # Instanzen parsen
-                            for instNode in node.iter(f"{NAMESPACE}InternalElement"):
-                                if (instNode.get("Name") == "InstanceList" or 
-                                    instNode.get("Name") == "Instances" or
-                                    instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/PeaElement/PeaInformationLabel" or
-                                    instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/PeaElement/WebServerUrlInfo" or
-                                    instNode.get("RefBaseSystemUnitPath") == "MTPDataObjectSUCLib/DataAssembly/ServiceElement/ProcedureHealthView"):
-                                    continue
-                                inst = Instance(name=instNode.get("Name"), id=instNode.get("ID"))
-
-                                attributes = [
-                                    "WQC", "OSLevel", "CommandInfo", "CommandOp", "CommandInt", "CommandExt", "ProcedureOp","ProcedureInt",
-                                    "ProcedureExt", "StateCur", "CommandEn", "ProcedureCur", "ProcedureReq", "PosTextID", "InteractQuestionID",
-                                    "InteractAnswerID", "InteractAddInfo", "StateChannel", "StateOffAut", "StateOpAut", "StateAutAut", "StateOffOp",
-                                    "StateOpOp", "StateAutOp", "StateOpAct", "StateAutAct", "StateOffAct", "SrcChannel", "SrcExtAut", "SrcIntAut",
-                                    "SrcExtOp", "SrcIntOp","SrcIntAct", "SrcExtAct", "ProcParamApplyEn", "ProcParamApplyExt", "ProcParamApplyOp",
-                                    "ProcParamApplyInt", "ConfigParamApplyEn", "ConfigParamApplyExt", "ConfigParamApplyOp", "ConfigParamApplyInt",
-                                    "ReportValueFreeze", "ApplyEn", "ApplyExt", "ApplyOp", "ApplyInt", "Sync", "VExt", "VInt", "VOp", "VReq", "VFbk",
-                                    "VOut", "V", "Pos", "Ctrl", "FwdCtrl", "RevCtrl", "VSclMin", "VSclMax", "VMin", "VMax", "VUnit"
-                                ]
-                                for attrNode in instNode.iter(f"{NAMESPACE}Attribute"):
-                                    attrName = attrNode.get("Name")
-                                    val = attrNode.findtext(f"{NAMESPACE}Value")
-                                    defaultVal = attrNode.findtext(f"{NAMESPACE}DefaultValue")
-
-                                    if attrName == "RefID":
-                                        inst.addRefId(val) 
-                                    elif attrName in attributes:
-                                        inst.paramElem[attrName]['ID'] = interfaceLookup.get(val)
-                                        inst.paramElem[attrName]['Default'] = defaultVal
-                                        if attrName == "VReq":
-                                            if defaultVal is not None:
-                                                inst.default = float(defaultVal) 
-                                        elif attrName == "VMin":
-                                            if defaultVal is not None:
-                                                inst.addMin(float(defaultVal))
-                                        elif attrName == "VMax":
-                                            if defaultVal is not None:
-                                                inst.addMax(float(defaultVal))
-                                        elif attrName == "VUnit":
-                                            if defaultVal is not None:
-                                                unitId = int(defaultVal)
-                                                inst.unitval = unitId
-                                                inst.addUnit(getUnit(unitId)) 
-
-                                # Eine Instanz zur MTP hinzufügen
-                                pea.addInstance(inst)
-                        elif node.get("Name") == "SourceList" or node.get("Name") == "Sources":
-                            # URL parsen
-                            pea.addUrl(url=node.findtext(f".//*[@Name='Endpoint']/{NAMESPACE}Value")) 
-                            # Namespace parsen
-                            pea.ns = node.findtext(f".//*[@Name='Namespace']/{NAMESPACE}Value") 
-        elif child.tag == f"{NAMESPACE}InstanceHierarchy" and child.get("Name") == "Services":
-            for gchild in child:
-                if gchild.tag == f"{NAMESPACE}InternalElement":
-                    keys = ['CommandEn',
-                            'CommandExt',
-                            'CommandInt',
-                            'CommandOp',
-                            'ConfigParamApplyEn',
-                            'ConfigParamApplyExt',
-                            'ConfigParamApplyInt',
-                            'ConfigParamApplyOp',
-                            'InteractAddInfo',
-                            'InteractAnswerID',
-                            'InteractQuestionID',
-                            'OSLevel',
-                            'PosTextID',
-                            'ProcParamApplyEn',
-                            'ProcParamApplyExt',
-                            'ProcParamApplyInt',
-                            'ProcParamApplyOp',
-                            'ProcedureCur',
-                            'ProcedureExt',
-                            'ProcedureInt',
-                            'ProcedureOp',
-                            'ProcedureReq',
-                            'ReportValueFreeze',
-                            'SrcChannel',
-                            'SrcExtAct',
-                            'SrcExtAut',
-                            'SrcExtOp',
-                            'SrcIntAct',
-                            'SrcIntAut',
-                            'SrcIntOp',
-                            'StateAutAct',
-                            'StateAutAut',
-                            'StateAutOp',
-                            'StateChannel',
-                            'StateCur',
-                            'StateOffAct',
-                            'StateOffAut',
-                            'StateOffOp',
-                            'StateOpAct',
-                            'StateOpAut',
-                            'StateOpOp']
-
-                    inst = pea.getInstance(instId=gchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")) 
-                    serv = Service()
-                    serv.name = gchild.get("Name")  # Name vom Service
-                    serv.id = gchild.get("ID")  # ID vom Service
-                    serv.refid = gchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
-                    if inst is not None: 
-                        for key in keys:
-                            serv.paramElem[key] = inst.paramElem[key]
-                    pea.addService(serv)
-
-                    # Prozeduren finden
-                    for ggchild in gchild:
-                        if ggchild.tag == f"{NAMESPACE}InternalElement":
-                            procName = ggchild.get("Name") # Name der Prozedur
-                            procId = ggchild.findtext(f"./{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value") # ID der Prozedur
-                            proc = Procedure(name=procName, id=procId)
-                            serv.procs.append(proc)
-                            pea.procs.append(proc)
-                            proc.serviceId = serv.id
-
-                            for paramNode in ggchild:
-                                if paramNode.tag == f"{NAMESPACE}InternalElement":
-                                    for refNode in paramNode.iter(f"{NAMESPACE}Attribute"):
-                                        if refNode.get("Name") == "RefID" and pea.hasInstance(refNode.findtext(f"{NAMESPACE}Value")):
-                                            # Die Instanz abrufen, auf die sich die Prozedur bezieht
-                                            procParam = pea.getInstance(refNode.findtext(f"{NAMESPACE}Value"))
-
-                                            # Die Instanz zu den Parametern der Prozedur hinzufügen
-                                            proc.addParameter(procParam)
-                                elif paramNode.tag == f"{NAMESPACE}Attribute" and paramNode.get("Name") == "IsSelfCompleting":
-                                    proc.setSelfCompleting(paramNode.findtext(f"{NAMESPACE}Value"))
-                                elif paramNode.tag == f"{NAMESPACE}Attribute" and paramNode.get("Name") == "ProcedureID":
-                                    proc.procId = int(paramNode.findtext(f"{NAMESPACE}Value"))
-        elif child.tag == f"{NAMESPACE}InstanceHierarchy" and child.get("Name") == "HMI":
-            # HMI Information für PEA/HC2040 parsen
-            children = child.findall(".//*[@RefBaseSystemUnitPath='MTPHMISUCLib/Picture']")
-            if len(children) == 1:
-                # HC2040
-                # HMI Instanz erstellen
-                hmi = HMI()
-                # Der Typ muss auf RI gesetzt werden, da HC2040 keine Services unterstützt.
-                hmi.type = "RI"
-                # Breite, Höhe und Hierarchie-Level setzen
-                for gchild in children[0]:
-                    if gchild.tag == f"{NAMESPACE}Attribute":
-                        # Breite
-                        if gchild.get("Name") == "Width":
-                            v = gchild.findtext(f"{NAMESPACE}Value")
-                            d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                            if v is not None:
-                                hmi.width = int(v)
-                            elif d is not None:
-                                hmi.width = int(d)
-                        # Höhe
-                        elif gchild.get("Name") == "Height":
-                            v = gchild.findtext(f"{NAMESPACE}Value")
-                            d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                            if v is not None:
-                                hmi.height = int(v)
-                            elif d is not None:
-                                hmi.height = int(d)
-                        # Hierarchie-Level
-                        elif gchild.get("Name") == "HierarchyLevel":
-                            if gchild.findtext(f"{NAMESPACE}Value") is not None:
-                                hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
-                            elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
-                                hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/VisualObject":
-                        # Visuelle Objekte hinzufügen
-                        visObj = VisualObject()
-                        visObj.name = gchild.get("Name")
-                        # Breite
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value") is not None:
-                            visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue")
-                        # Höhe
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value") is not None:
-                            visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue")
-                        # x-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        # z-Index
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                            visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                        # Rotation
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value") is not None:
-                            visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue")
-                        # eClass Version
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value") is not None:
-                            visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue")
-                        # eClass Classification Class
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value") is not None:
-                            visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue")
-                        # eClass IRDI
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value") is not None:
-                            visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue")
-                        # refId
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value") is not None:
-                            visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue") is not None:
-                            visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue")
-                        # refInstance
-                        visObj.refInst = pea.getInstance(instId=visObj.refId)
-
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-
-                            visObj.ports.append(port)
-                        hmi.visuals.append(visObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Junction":
-                        # Topologie Objekte hinzufügen
-                        junc = Junction()
-                        junc.name = gchild.get("Name")
-                        # x-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            junc.ports.append(port)
-                        hmi.juncts.append(junc)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Sink":
-                        # Source Objekte hinzufügen
-                        sinkObj = Sink()
-                        sinkObj.name = gchild.get("Name")
-                        # x-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        # term ID
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value") is not None:
-                            sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue") is not None:
-                            sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue")
-                        
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            sinkObj.ports.append(port)
-                        hmi.sinks.append(sinkObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Source":
-                        # Source Objekte hinzufügen
-                        sourceObj = Source()
-                        sourceObj.name = gchild.get("Name")
-                        # x-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            sourceObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            sourceObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            sourceObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            sourceObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        # term ID
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value") is not None:
-                            sourceObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue") is not None:
-                            sourceObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue")
-                        
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            sourceObj.ports.append(port)
-                        hmi.srcs.append(sourceObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/Pipe":
-                        # Pipe Objekte hinzufügen
-                        pipeObj = Pipe()
-                        pipeObj.name = gchild.get("Name")
-                        # directed flag
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value") is not None:
-                            pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue") is not None:
-                            pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue")
-                        # edge path
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                            pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                            pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                        
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            pipeObj.ports.append(port)
-                        hmi.pipes.append(pipeObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/FunctionLine":
-                        # FunctionLine Objekte hinzufügen
-                        functlinObj = Line()
-                        functlinObj.type = "Function Line"
-                        functlinObj.name = gchild.get("Name")
-                        # edge path
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                            functlinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                            functlinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                        
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/LogicalPort']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            functlinObj.ports.append(port)
-                        hmi.lines.append(functlinObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                        # MeasurementLine Objekte hinzufügen
-                        measLinObj = Line()
-                        measLinObj.type = "Measurement Line"
-                        measLinObj.name = gchild.get("Name")
-                        # edge path
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                            measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                            measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                        
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/MeasurementPoint']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            measLinObj.ports.append(port)
-                        hmi.lines.append(measLinObj)
-                    elif gchild.tag == f"{NAMESPACE}InternalLink":
-                        # side A
-                        sideA = gchild.get("RefPartnerSideA")
-                        # side B
-                        sideB = gchild.get("RefPartnerSideB")
-                        hmi.links.append((sideA, sideB))
-
-                pea.hmis.append(hmi)
-            else:
-                # PEA
-                for hminode in children:
-                    # HMI Instanz erstellen
-                    hmi = HMI()
-                    if hminode.get("Name") == "Services":
-                        # Type auf "Service" setzen
-                        hmi.type = "Service"
-                        for gchild in hminode:
-                            if gchild.tag == f"{NAMESPACE}Attribute":
-                                if gchild.get("Name") == "Width":
-                                    v = gchild.findtext(f"{NAMESPACE}Value")
-                                    d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                                    if v is not None:
-                                        hmi.width = int(v)
-                                    elif d is not None:
-                                        hmi.width = int(d)
-                                elif gchild.get("Name") == "Height":
-                                    v = gchild.findtext(f"{NAMESPACE}Value")
-                                    d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                                    if v is not None:
-                                        hmi.height = int(v)
-                                    elif d is not None:
-                                        hmi.height = int(d)
-                                elif gchild.get("Name") == "HierarchyLevel":
-                                    if gchild.findtext(f"{NAMESPACE}Value") is not None:
-                                        hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
-                                    elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
-                                        hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                            elif gchild.tag == f"{NAMESPACE}InternalElement":
-                                # Visual Objekt hinzufügen
-                                visObj = VisualObject()
-                                visObj.name = gchild.get("Name")
-                                visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
-                                visObj.refInst = pea.getInstance(visObj.refId)
-                                visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value")
-                                visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value")
-                                visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                                visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value")
-                                visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value")
-                                visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value")
-                                visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value")
-                                hmi.visuals.append(visObj)
-
-                        pea.hmis.append(hmi)
-                    elif hminode.get("Name") == "RI_Fliessbild":
-                        # Typ zu RI setzen
-                        hmi.type = "RI"
-                        for gchild in hminode:
-                            if gchild.tag == f"{NAMESPACE}Attribute":
-                                if gchild.get("Name") == "Width":
-                                    v = gchild.findtext(f"{NAMESPACE}Value")
-                                    d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                                    if v is not None:
-                                        hmi.width = int(v)
-                                    elif d is not None:
-                                        hmi.width = int(d)
-                                elif gchild.get("Name") == "Height":
-                                    v = gchild.findtext(f"{NAMESPACE}Value")
-                                    d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                                    if v is not None:
-                                        hmi.height = int(v)
-                                    elif d is not None:
-                                        hmi.height = int(d)
-                                elif gchild.get("Name") == "HierarchyLevel":
-                                    if gchild.findtext(f"{NAMESPACE}Value") is not None:
-                                        hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
-                                    elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
-                                        hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Sink":
-                                # Sink Objekte hinzufügen
-                                sinkObj = Sink()
-                                sinkObj.name = gchild.get("Name")
-                                # x-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                    sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                    sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                # y-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                    sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                    sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                # term ID
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value") is not None:
-                                    sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue") is not None:
-                                    sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue")
-                                
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    sinkObj.ports.append(port)
-                                hmi.sinks.append(sinkObj)
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Junction":
-                                # Topologie Objekte hinzufügen
-                                junc = Junction()
-                                junc.name = gchild.get("Name")
-                                # x-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                    junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                    junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                # y-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                    junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                    junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    junc.ports.append(port)
-                                hmi.juncts.append(junc)
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                                # MeasurementLine Objekte hinzufügen
-                                measLinObj = Line()
-                                measLinObj.type = "Measurement Line"
-                                measLinObj.name = gchild.get("Name")
-                                # edge path
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                                    measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                                    measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                                
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/MeasurementPoint']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    measLinObj.ports.append(port)
-                                hmi.lines.append(measLinObj)
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/FunctionLine":
-                                # FunctionLine Objekte hinzufügen
-                                functlinObj = Line()
-                                functlinObj.type = "Function Line"
-                                functlinObj.name = gchild.get("Name")
-                                # edge path
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                                    functlinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                                    functlinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                                
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/LogicalPort']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    functlinObj.ports.append(port)
-                                hmi.lines.append(functlinObj)
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/Pipe":
-                                # Pipe Objekte hinzufügen
-                                pipeObj = Pipe()
-                                pipeObj.name = gchild.get("Name")
-                                # directed flag
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value") is not None:
-                                    pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue") is not None:
-                                    pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue")
-                                # edge path
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                                    pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                                    pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                                
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    pipeObj.ports.append(port)
-                                hmi.pipes.append(pipeObj)
-                            elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/VisualObject":
-                                # Visuelle Objekte hinzufügen
-                                visObj = VisualObject()
-                                visObj.name = gchild.get("Name")
-                                # Breite
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value") is not None:
-                                    visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue")
-                                # Höhe
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value") is not None:
-                                    visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue")
-                                # x-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                    visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                # y-Koordinate
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                    visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                # z-Index
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                                    visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                                # Rotation
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value") is not None:
-                                    visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue")
-                                # eClass Version
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value") is not None:
-                                    visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue")
-                                # eClass Classification Class
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value") is not None:
-                                    visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue")
-                                # eClass IRDI
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value") is not None:
-                                    visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue")
-                                # refId
-                                if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value") is not None:
-                                    visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
-                                elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue") is not None:
-                                    visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue")
-                                # refInstance
-                                visObj.refInst = pea.getInstance(instId=visObj.refId)
-                                
-                                # Nodes mit Port Information finden
-                                portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                                for pn in portNodes:
-                                    # Port erstellen
-                                    port = Port()
-                                    port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                                    port.name = pn.get("Name")
-                                    # x-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                        port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                                    # y-Koordinate
-                                    if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                                    elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                        port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                                    
-                                    visObj.ports.append(port)
-                                hmi.visuals.append(visObj)
-                            elif gchild.tag == f"{NAMESPACE}InternalLink":
-                                sideA = gchild.get("RefPartnerSideA")
-                                sideB = gchild.get("RefPartnerSideB")
-                                hmi.links.append((sideA, sideB))
-
-                        pea.hmis.append(hmi)
-        elif child.tag == f"{NAMESPACE}InstanceHierarchy" and child.get("Name") == "Pictures":
-            # HMI Information für HC30 parsen
-            hminode = child.find(f".//*[@RefBaseSystemUnitPath='MTPHMISUCLib/Picture'][@Name='{pea.name}']")
-            # HMI erstellen
-            hmi = HMI()
-            # Typ zu RI setzen, weil HC30 unterstützt keine Services
-            hmi.type = "RI"
-            for gchild in hminode:
-                if gchild.tag == f"{NAMESPACE}Attribute":
-                    if gchild.get("Name") == "Width":
-                        v = gchild.findtext(f"{NAMESPACE}Value")
-                        d = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                        if v is not None:
-                            hmi.width = int(v)
-                        elif d is not None:
-                            hmi.width = int(d)
-                    elif gchild.get("Name") == "Height":
-                        if v is not None:
-                            hmi.height = int(v)
-                        elif d is not None:
-                            hmi.height = int(d)
-                    elif gchild.get("Name") == "HierarchyLevel":
-                        if gchild.findtext(f"{NAMESPACE}Value") is not None:
-                            hmi.hierarchy = gchild.findtext(f"{NAMESPACE}Value")
-                        elif gchild.findtext(f"{NAMESPACE}DefaultValue") is not None:
-                            hmi.hierarchy = gchild.findtext(f"{NAMESPACE}DefaultValue")
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/MeasurementLine":
-                    # MeasurementLine Objekte hinzufügen
-                    measLinObj = Line()
-                    measLinObj.type = "Measurement Line"
-                    measLinObj.name = gchild.get("Name")
-                    # edge path
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                        measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                        measLinObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                    # z-Index
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                        measLinObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                        measLinObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                    
-                    # Nodes mit Port Information finden
-                    portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/MeasurementPoint']")
-                    for pn in portNodes:
-                        # Port erstellen
-                        port = Port()
-                        port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                        port.name = pn.get("Name")
-                        # x-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        
-                        measLinObj.ports.append(port)
-                    hmi.lines.append(measLinObj)
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/Connection/Pipe":
-                    # Pipe Objekte hinzufügen
-                    pipeObj = Pipe()
-                    pipeObj.name = gchild.get("Name")
-                    # directed flag
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value") is not None:
-                        pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue") is not None:
-                        pipeObj.direct = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Directed']/{NAMESPACE}DefaultValue")
-                    # edge path
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value") is not None:
-                        pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue") is not None:
-                        pipeObj.ep = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Edgepath']/{NAMESPACE}DefaultValue")
-                    # z-Index
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                        pipeObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                        pipeObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                    
-                    # Nodes mit Port Information finden
-                    portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                    for pn in portNodes:
-                        # Port erstellen
-                        port = Port()
-                        port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                        port.name = pn.get("Name")
-                        # x-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        
-                        pipeObj.ports.append(port)
-                    hmi.pipes.append(pipeObj)
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/VisualObject":
-                    # Visuelle Objekte hinzufügen
-                    visObj = VisualObject()
-                    visObj.name = gchild.get("Name")
-                    # Breite
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value") is not None:
-                        visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.width = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Width']/{NAMESPACE}DefaultValue")
-                    # Höhe
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value") is not None:
-                        visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.height = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Height']/{NAMESPACE}DefaultValue")
-                    # x-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                        visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                    # y-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                        visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                    # z-Index
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                        visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                    # Rotation
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value") is not None:
-                        visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.rotation = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Rotation']/{NAMESPACE}DefaultValue")
-                    # eClass Version
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value") is not None:
-                        visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.eClassVer = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassVersion']/{NAMESPACE}DefaultValue")
-                    # eClass Classification Class
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value") is not None:
-                        visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.eClassClass = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassClassificationClass']/{NAMESPACE}DefaultValue")
-                    # eClass IRDI
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value") is not None:
-                        visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.eClassIRDI = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='eClassIRDI']/{NAMESPACE}DefaultValue")
-                    # refId
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value") is not None:
-                        visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue") is not None:
-                        visObj.refId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='RefID']/{NAMESPACE}DefaultValue")
-                    # refInstance
-                    visObj.refInst = pea.getInstance(instId=visObj.refId)
-
-                    # Nodes mit Port Information finden
-                    portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                    for pn in portNodes:
-                        # Port erstellen
-                        port = Port()
-                        port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                        port.name = pn.get("Name")
-                        # x-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-
-                        visObj.ports.append(port)
-                    hmi.visuals.append(visObj)
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Source":
-                    # Source Objekte hinzufügen
-                    sourceObj = Source()
-                    sourceObj.name = gchild.get("Name")
-                    # x-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                        sourceObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                        sourceObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                    # y-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                        sourceObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                        sourceObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                    # z-Index
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                        sourceObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                        sourceObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                    # term ID
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value") is not None:
-                        sourceObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue") is not None:
-                        sourceObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue")
-                    
-                    # Nodes mit Port Information finden
-                    portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                    for pn in portNodes:
-                        # Port erstellen
-                        port = Port()
-                        port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                        port.name = pn.get("Name")
-                        # x-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        
-                        sourceObj.ports.append(port)
-                    hmi.srcs.append(sourceObj)
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Termination/Sink":
-                    # add sink objects
-                    sinkObj = Sink()
-                    sinkObj.name = gchild.get("Name")
-                    # x-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                        sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                        sinkObj.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                    # y-Koordinate
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                        sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                        sinkObj.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                    # z-Index
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                        sinkObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                        sinkObj.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-                    # term ID
-                    if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value") is not None:
-                        sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}Value")
-                    elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue") is not None:
-                        sinkObj.termId = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='TermID']/{NAMESPACE}DefaultValue")
-                    
-                    # Nodes mit Port Information finden
-                    portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                    for pn in portNodes:
-                        # Port erstellen
-                        port = Port()
-                        port.connectId = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']").get("ID")
-                        port.name = pn.get("Name")
-                        # x-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        
-                        sinkObj.ports.append(port)
-                    hmi.sinks.append(sinkObj)
-                elif gchild.tag == f"{NAMESPACE}InternalElement" and gchild.get("RefBaseSystemUnitPath") == "MTPHMISUCLib/TopologyObject/Junction":
-                        # Topologie-Objekte hinzufügen
-                        junc = Junction()
-                        junc.name = gchild.get("Name")
-                        # x-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                            junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                            junc.x = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                        # y-Koordinate
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                            junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                            junc.y = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                        # z-Index
-                        if gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value") is not None:
-                            junc.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}Value")
-                        elif gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue") is not None:
-                            junc.zindex = gchild.findtext(f".//{NAMESPACE}Attribute[@Name='ZIndex']/{NAMESPACE}DefaultValue")
-
-                        # Nodes mit Port Information finden
-                        portNodes = gchild.findall(f".//{NAMESPACE}InternalElement[@RefBaseSystemUnitPath='MTPHMISUCLib/PortObject/Nozzle']")
-                        for pn in portNodes:
-                            # Port erstellen
-                            port = Port()
-                            connectorElem = pn.find(f".//{NAMESPACE}ExternalInterface[@Name='Connector']")
-                            port.connectId = connectorElem.get("ID") if connectorElem is not None else None
-                            port.name = pn.get("Name")
-                            # x-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue") is not None:
-                                port.x = pn.findtext(f".//{NAMESPACE}Attribute[@Name='X']/{NAMESPACE}DefaultValue")
-                            # y-Koordinate
-                            if pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}Value")
-                            elif pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue") is not None:
-                                port.y = pn.findtext(f".//{NAMESPACE}Attribute[@Name='Y']/{NAMESPACE}DefaultValue")
-                            
-                            junc.ports.append(port)
-                        hmi.juncts.append(junc)
-
-            pea.hmis.append(hmi)
-    
-    # Sensoren und Aktoren parsen
-    for i in pea.insts:
-        if not (pea.hasParameter(i.id) or pea.hasProcedure(i.id) or pea.hasService(i.id) or i.name == "PeaInformationLabel"):
-            pea.sensacts.append(i)
+    if not args.no_summary:
+        print(getSummary(pea))
+ 
+    if args.json:
+        exportJson(pea, args.json)

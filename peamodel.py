@@ -32,12 +32,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, date
 from collections import Counter
 from enum import Enum
-from mtpmodel import  (Instance, Service, Procedure, HMI, VisualObject, Junction, Sink, Source, Pipe, Line, Port)
+from mtpmodel import (Instance, Service, Procedure, HMI, VisualObject, Junction, Sink, Source, Pipe, Line, Port)
+from dexpimodel import (PlantInfo, Drawing, Equipment, ILF, PIF, PNSystem, PNSegment)
 
 
-### Enum-Sets und Klassen für die Echtzeitsdaten
 class ComponentType(Enum):
-    """Enum für die ComponentTypeen der PEA"""
+    """Enum für die Komponententypen der PEA"""
     HAUPTSCHALTER = "MainSwitch"
     SCHUTZSCHALTER = "CircuitBreaker"
     SICHERUNG = "Fuse"
@@ -59,7 +59,7 @@ class ChannelType(Enum):
 class VoltageInfo:
     """VoltageInfo mit Wert, Einheit, Phase und optionalem Nennstrom"""
     value: int # Wert der Spannung
-    unit: str = "" # Einheit z.B. "V AC" oder "V DC"
+    unit: str = "" # Einheit: "V AC" oder "V DC"
     phase: Optional[str] = None # Phase z.B. "L1", "L1/L2/L3", "-"
     ratedCurrent: Optional[str] = None # Nennstrom
     
@@ -135,7 +135,7 @@ class Component:
     
 @dataclass
 class MainSwitch(Component):
-    """Klasse für eineb Hauptschalter"""
+    """Klasse für einen Hauptschalter"""
     model: Optional[str] = None # Modell des Hauptschalters
     poleNumber: Optional[int] = None # Polzahl
     ipRating: Optional[str] = None # Schutzart (Ingress Protection, IP)
@@ -221,9 +221,9 @@ class FieldDevice(Component):
     microFuse: Optional[str] = None # Feinsicherung
     fuse: Optional[str] = None # Zugehörige Sicherung
     relay: Optional[str] = None # Zugehöriges Relais
-    # persistentId: Optional[str] = field(default=None)  # COMOS-interne UID
-    # fullName: Optional[str] = field(default=None)  # z.B. "=A10.A10.HC10.HC10F16"
-    # pifIds: Optional[list[str]] = field(default_factory=list)  # verknüpfte MSR-Funktionen-IDs
+    persistentId: Optional[str] = field(default=None)  # COMOS-interne UID
+    fullName: Optional[str] = field(default=None)  # z.B. "=A10.A10.HC10.HC10F16"
+    pifIds: Optional[list[str]] = field(default_factory=list)  # verknüpfte MSR-Funktionen-IDs
     
     def __post_init__(self):
         self.compType = ComponentType.FELDGERAET
@@ -245,38 +245,48 @@ class Terminal(Component):
 class Pea:
     """Klasse für eine modulare Anlage (Process Equipment Assembly - PEA) mit MTP-Informationen sowie elektrischen Komponenten"""
     name: str = "" # Name der PEA
-    insts: List[Instance] = field(default_factory=list) # List aller Instanzen der PEA
-    sensacts: list = field(default_factory=list) # Liste aller Sensoren und Aktuatoren der PEA
-    procs: list = field(default_factory=list) # Liste aller Prozeduren der PEA
-    servs: list = field(default_factory=list) # Liste aller Dienste der PEA
+    instances: List[Instance] = field(default_factory=list) # List aller Instanzen der PEA
+    sensorsActuators: list = field(default_factory=list) # Liste aller Sensoren und Aktuatoren der PEA
+    procedures: list = field(default_factory=list) # Liste aller Prozeduren der PEA
+    services: list = field(default_factory=list) # Liste aller Dienste der PEA
     url: str  = "" # Adresse des OPC UA Servers
-    ns: str = "" # Namespace des OPC UA Servers
-    nsid: Optional[int] = None # Index der OPC Namespace
-    hmis: List[HMI] = field(default_factory=list) # Liste aller HMIs der PEA
-    comps: List[Component] = field(default_factory=list) # Liste aller Komponenten der PEA
+    namespace: str = "" # Namespace des OPC UA Servers
+    namespaceId: Optional[int] = None # Index der OPC Namespace
+    hmis: List[HMI] = field(default_factory=list) # Liste aller HMI-Objekte der PEA
+    components: List[Component] = field(default_factory=list) # Liste aller Komponenten der PEA
+    # dexpi: Optional["Dexpi"] = None # Geparstes DEXPI-Teilmodell
+    # DEXPI-Daten direkt im PEA-Modell (wie MTP/Excel); kein separates Dexpi-Objekt
+    plantInfo: PlantInfo = field(default_factory=PlantInfo) # Anlagen-Metadaten (PlantMetadata)
+    drawing: Drawing = field(default_factory=Drawing)       # Zeichnungs-Metadaten (ModelMetadata)
+    equipments: List[Equipment] = field(default_factory=list)
+    ilfs: List[ILF] = field(default_factory=list)
+    pifs: List[PIF] = field(default_factory=list)
+    pnSystems: List[PNSystem] = field(default_factory=list)
+    pnSegments: List[PNSegment] = field(default_factory=list)
 
     def __str__(self):
         """Beschreibung der modularen Anlage (PEA)"""
         descr = f"{self.name}"
-        if len(self.comps) > 0:
-            counts = Counter(comp.compType for comp in self.comps)
-            descr += f"\n   Components: {len(self.comps)} " + "".join([f"\n     - {t.value if t else "Unknown"}: {c}" for t, c in sorted(counts.items(), key=lambda x: str(x[0]))])
-        if len(self.insts) > 0:
-            descr += f"\n\n   Instances: {len(self.insts)}" + "".join([f"\n     - {i.name}" for i in self.insts])
-        if len(self.servs) > 0:
-            descr += f"\n\n   Services: {len(self.servs)}" + "".join([f"\n      - {s.name}" for s in self.servs])
-        if len(self.procs) > 0:
-            descr += f"\n\n   Procedures: {len(self.procs)}" + "".join([f"\n        - {p.name}" for p in self.procs])
+        if len(self.components) > 0:
+            counts = Counter(comp.compType for comp in self.components)
+        #     descr += f"\n   Components: {len(self.components)} " + "".join([f"\n     - {t.value if t else 'Unknown'}: {c}" for t, c in sorted(counts.items(), key=lambda x: str(x[0]))])
+        # if len(self.instances) > 0:
+        #     descr += f"\n\n   Instances: {len(self.instances)}" + "".join([f"\n     - {i.name}" for i in self.instances])
+        if len(self.services) > 0:
+            # descr += f"\n\n   Services: {len(self.services)}" + "".join([f"\n      - {s.name}" for s in self.services])
+            descr += f", {len(self.services)} Services: " + "".join([f" - {s.name}" for s in self.services])
+        # if len(self.procedures) > 0:
+        #     descr += f"\n\n   Procedures: {len(self.procedures)}" + "".join([f"\n        - {p.name}" for p in self.procedures])
         return descr
 
     def addService(self, serv:Service) -> None:
         """Einen Service zur PEA hinzufügen"""
-        self.servs.append(serv)
+        self.services.append(serv)
 
     def hasService(self, servId:str) -> bool:
         """Überprüfe ob der Service mit dem angegebenen ID existiert"""
-        for s in self.servs:
-            if s.id == servId or s.refid == servId:
+        for s in self.services:
+            if s.id == servId or s.refId == servId:
                 return True
         return False
 
@@ -288,28 +298,28 @@ class Pea:
         """URL des OPC UA Servers zurückgeben"""
         return self.url
 
-    def getService(self, id:str) -> Service:
+    def getService(self, servId:str) -> Service:
         """Service mit dem angegebenen ID zurückgeben"""
-        for s in self.servs:
-            if s.id == id:
+        for s in self.services:
+            if s.id == servId:
                 return s
         return None
 
     def getProcedure(self, procId:str) -> Procedure:
         """Prozedur mit dem angegebenen ID zurückgeben"""
-        return next((p for p in self.procs if p.id == procId), None) 
+        return next((p for p in self.procedures if p.id == procId), None) 
 
     def hasProcedure(self, procId:str) -> bool:
         """Überprüfe ob die Prozedur mit dem angegebenen ID existiert"""
-        for p in self.procs:
+        for p in self.procedures:
             if p.id == procId:
                 return True
         return False
 
     def hasParameter(self, paramId:str) -> bool:
         """Überprüfe ob der Parameter mit dem angegebenen ID existiert"""
-        for p in self.procs:
-            for param in p.params:
+        for p in self.procedures:
+            for param in p.parameters:
                 if param.id == paramId:
                     return True
         return False
@@ -320,25 +330,25 @@ class Pea:
 
     def addInstance(self, inst:Instance) -> None:
         """Eine Instanz zur PEA hinzufügen"""
-        self.insts.append(inst)
+        self.instances.append(inst)
 
     def hasInstance(self, instId:str) -> bool:
         """Überprüfe ob eine Instanz mit dem angegebenen ID existiert"""
-        for i in self.insts:
-            if i.id == instId or i.refid == instId:
+        for i in self.instances:
+            if i.id == instId or i.refId == instId:
                 return True
         return False
 
     def getInstance(self, instId:str) -> Instance:
         """Instanz mit dem angegebenen ID zurückgeben"""
-        for i in self.insts:
-            if i.id == instId or i.refid == instId:
+        for i in self.instances:
+            if i.id == instId or i.refId == instId:
                 return i
         return None 
 
     def getInstanceByName(self, instName:str) -> Instance:
         """Instanz mit dem angegebenen Namen zurückgeben"""
-        for i in self.insts:
+        for i in self.instances:
             if i.name == instName:
                 return i
         return None 
@@ -346,6 +356,7 @@ class Pea:
     def addComponent(self, comp: Component):
         """Einfügen einer Komponente zur PEA"""
         existing = self.getComponent(comp.tag)
+        # Überprüfe vor dem Einfügen, ob die Komponente bereits existiert 
         if existing:
             for key, value in vars(comp).items():
                 if key == 'compType':
@@ -353,12 +364,13 @@ class Pea:
                 if value is not None and value != []:
                     setattr(existing, key, value)
         else:
-            self.comps.append(comp)
+            self.components.append(comp)
 
     def getComponent(self, tag: str) -> Optional[Component]:
         """Eine Komponente anhand des TAGs suchen"""
-        return next((comp for comp in self.comps if comp.tag == tag), None)
+        return next((comp for comp in self.components if comp.tag == tag), None)
 
-    def getComponentsByType(self, t: ComponentType) -> List[Component]:
+    def getComponentsByType(self, typ: ComponentType) -> List[Component]:
         """Filtern der Komponenten nach Typ"""
-        return list(filter(lambda comp: comp.compType == t, self.comps))
+        return [comp for comp in self.components if comp.compType == typ]
+        # return list(filter(lambda comp: comp.compType == typ, self.components))
